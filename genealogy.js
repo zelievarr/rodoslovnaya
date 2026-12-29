@@ -208,10 +208,8 @@ export function relationships(data,focus,sets){
  }
  return {labels:new Map([...result].map(([id,label])=>[id,compactKinship(label)])),paths};
 }
-// Each identity is laid out once; spouse groups and all disconnected components survive.
-export function layout(data,visible,sets,options={}){
- const verticalBranches=typeof options==='boolean'?options:!!options.verticalBranches;
- const ids=[...visible],generation=new Map();
+export function generationMap(data,sets){
+ const generation=new Map();
  // Anchor every known direct relative to the chosen person, not to each branch's oldest record.
  for(const [id,d] of sets.ancestors)generation.set(id,-d);
  for(const [id,d] of sets.descendants)if(!generation.has(id))generation.set(id,d);
@@ -223,6 +221,12 @@ export function layout(data,visible,sets,options={}){
  propagate([...generation.keys()].sort((a,b)=>Math.abs(generation.get(a))-Math.abs(generation.get(b))));
  for(const p of data.people.values())if(generation.has(p.id))for(const a of p.associations)if(!generation.has(a.id)){generation.set(a.id,generation.get(p.id)-1);propagate([a.id]);}
  for(const id of data.people.keys())if(!generation.has(id)){generation.set(id,0);propagate([id]);}
+ return generation;
+}
+// Each identity is laid out once; spouse groups and all disconnected components survive.
+export function layout(data,visible,sets,options={}){
+ const verticalBranches=typeof options==='boolean'?options:!!options.verticalBranches;
+ const ids=[...visible],generation=generationMap(data,sets);
  const minGeneration=Math.min(...ids.map(id=>generation.get(id))),parent=new Map(ids.map(id=>[id,id]));
  const find=id=>{let root=id;while(parent.get(root)!==root)root=parent.get(root);while(parent.get(id)!==id){const next=parent.get(id);parent.set(id,root);id=next;}return root;};
  // Keep the couple carrying the selected person's direct line as one visual
