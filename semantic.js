@@ -467,6 +467,15 @@ function drawConnections({groups,routes},clip){
     if(!alpha)continue;
     const x=src.cx+(r.start??g.start??0),y=top?src.y:src.y+src.h;
     const end=dst.cx+(r.end||0);
+    const endY=bottom?dst.y+dst.h:dst.y;
+    const lane=g.lanes.get(from);
+    // Most links use one gutter. Reject those entirely outside the viewport
+    // before allocating paths. Include both stems during a spouse's fade.
+    if(clip&&from===to){
+      const mx=r.mate?g.mid[0]:x,my=r.mate?g.mid[1]:y;
+      if(Math.max(x,mx,end)<clip.x||Math.min(x,mx,end)>clip.right||
+         Math.max(y,my,lane,endY)<clip.y||Math.min(y,my,lane,endY)>clip.bottom)continue;
+    }
     const tail=[];
     let i=from;
     for(const slot of slots){
@@ -474,12 +483,12 @@ function drawConnections({groups,routes},clip){
       tail.push([sx,g.lanes.get(i)],[sx,g.lanes.get(i+step)]);
       i+=step;
     }
-    tail.push([end,g.lanes.get(to)],[end,bottom?dst.y+dst.h:dst.y]);
+    tail.push([end,g.lanes.get(to)],[end,endY]);
     // Crossfade the single-parent stem into the couple stem in the same
     // gutter. Sliding its origin across a parent would cut through the card.
     const pairAlpha=r.mate?r.mate.alpha:0;
-    if(pairAlpha<1)emit(r,r,[[x,y],[x,g.lanes.get(from)],...tail],alpha*(1-pairAlpha));
-    if(pairAlpha>0)emit(r,r.mateKey??={},[g.mid,[g.mid[0],g.lanes.get(from)],...tail],alpha*pairAlpha);
+    if(pairAlpha<1)emit(r,r,[[x,y],[x,lane],...tail],alpha*(1-pairAlpha));
+    if(pairAlpha>0)emit(r,r.mateKey??={},[g.mid,[g.mid[0],lane],...tail],alpha*pairAlpha);
   }
   return edges;
 }
@@ -557,7 +566,10 @@ export function semanticLayout(data,eligible,sets,{hidePrivate=false,measureCard
 // Empty canvas has its own stationary world coordinates.
 export function zoomAnchor(graph,camera,px,py){
   const wx=(px-camera.x)/camera.k,wy=(py-camera.y)/camera.k;
-  const hit=[...graph.nodes.values()].find(n=>wx>=n.x&&wx<=n.x+n.w&&wy>=n.y&&wy<=n.y+n.h);
+  let hit;
+  for(const n of graph.nodes.values()){
+    if(wy>=n.y&&wy<=n.y+n.h&&wx>=n.x&&wx<=n.x+n.w){hit=n;break;}
+  }
   const x=wx-(hit?.cx||0);
   return k=>{
     graph.scale(k);
@@ -566,53 +578,48 @@ export function zoomAnchor(graph,camera,px,py){
 }
 
 export function zoomController(graph,getCamera,apply){
-  let pending=null;
+  let input=null,frame=null;
   function cancel(){
-    if(pending)cancelAnimationFrame(pending.frame);
-    pending=null;
+    if(frame!==null)cancelAnimationFrame(frame);
+    frame=null;
+    input=null;
   }
-  // Keep one animation frame scheduled while a trackpad is sending
-  // events. Restarting the animation on each event can starve the display.
-  function move(target,position,duration,wheel=false){
-    const from=getCamera().k;
-    if(matchMedia('(prefers-reduced-motion: reduce)').matches||!duration){
-      cancel();apply(position(target,1));return;
-    }
-    const now=performance.now();
-    const previous=pending;
-    pending={target,position,duration,wheel,from,start:now,frame:previous?.frame};
-    if(previous)return;
-    const step=time=>{
-      const state=pending;
-      if(!state)return;
-      const elapsed=Math.max(1,time-state.start);
-      const t=Math.min(1,elapsed/state.duration);
-      const ease=state.wheel?1-(1-t)**2:reveal(t);
-      const k=t===1?state.target:state.from*(state.target/state.from)**ease;
-      if(t===1)pending=null;
-      apply(state.position(k,ease));
-      if(t<1)state.frame=requestAnimationFrame(step);
-    };
-    pending.frame=requestAnimationFrame(step);
+  function flush(){
+    const {k,x,y}=input;
+    input=null;
+    frame=null;
+    const camera=getCamera();
+    apply(zoomAnchor(graph,camera,x,y)(k));
   }
   return {
-    cancel,
-    zoom(factor,x,y,instant=false){
-      const camera=getCamera();
-      const last=pending?.wheel?pending:null;
-      const k=Math.min(3,Math.max(.002,(last?.target??camera.k)*factor));
-      const anchor=last?.x===x&&last.y===y?last.position:zoomAnchor(graph,camera,x,y);
-      const duration=Math.min(850,130+Math.abs(Math.log(k/camera.k))*385);
-      move(k,anchor,instant?0:duration,true);
-      if(pending){pending.x=x;pending.y=y;}
+    zoom(factor,x,y){
+      if(!input){
+        // A manual gesture immediately interrupts a search transition.
+        cancel();
+        input={k:getCamera().k};
+        frame=requestAnimationFrame(flush);
+      }
+      // Combine only events for THIS paint. Clamp each one so reversal
+      // at a limit never has to consume any overshoot.
+      input.k=Math.min(3,Math.max(.002,input.k*factor));
+      input.x=x;
+      input.y=y;
     },
+    cancel,
     visit(n,x,y){
-      const camera=getCamera(),k0=camera.k;
+      cancel();
+      const camera=getCamera(),k0=camera.k,target=Math.max(1.35,k0);
       const sx=camera.x+n.cx*k0,sy=camera.y+(n.y+n.h/2)*k0;
-      move(Math.max(1.35,k0),(k,u)=>{
+      const start=performance.now();
+      function step(now){
+        const t=Math.min(1,Math.max(0,(now-start)/650)),u=reveal(t);
+        const k=t===1?target:k0*(target/k0)**u;
         graph.scale(k);
-        return {k,x:mixZoom(sx,x,u)-n.cx*k,y:mixZoom(sy,y,u)-(n.y+n.h/2)*k};
-      },650);
+        frame=t===1?null:requestAnimationFrame(step);
+        apply({k,x:mixZoom(sx,x,u)-n.cx*k,y:mixZoom(sy,y,u)-(n.y+n.h/2)*k});
+      }
+      if(matchMedia('(prefers-reduced-motion: reduce)').matches)step(start+650);
+      else frame=requestAnimationFrame(step);
     }
   };
 }

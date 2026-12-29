@@ -1,7 +1,7 @@
 import {savedGedcom,readView,saveView} from './storage.js?v=04a44ecce2d9';
 import {routeLocal,pathData,labelSegment,associationLabel,bridgePaths,routingPlan,compactRoutingPlan,associationKey,associationRoute,optimizeFamilyLanes} from './routing.js?v=large-tree-1';
 import {parseGedcom,dateRu,dateSortKey,lifespan,relatives,relationships,layout,privacyVisible,unconfirmedAncestry,directWithGodparents,isGodparentRelation,EVENT_LABELS,spouseLabel} from './genealogy.js?v=semantic-1';
-import {semanticLayout,semanticScene,zoomController} from './semantic.js?v=semantic-1';
+import {semanticLayout,semanticScene,zoomController} from './semantic.js?v=direct-zoom-1';
 import {demo} from './demo.js?v=fe30088a95e8';
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let data,focus,sets,relations,graph,onlyDirect=false,showGodparents=false,hidePrivate=false,verticalBranches=false,opened=null,isDemo=true,filename='',camera={x:0,y:0,k:1},toastTimer,cameraAnimation=0;
@@ -152,7 +152,14 @@ function fit(){
  camera={k,x:r.width/2-(b.x+b.w/2)*k,y:(r.height-46)/2-(b.y+b.h/2)*k};
  applyCamera();
 }
-function zoom(factor,x,y,instant=false){cameraAnimation++;const r=$('viewport').getBoundingClientRect();x??=r.width/2;y??=r.height/2;if(semantic)return semantic.controller.zoom(factor,x,y,instant);const k=Math.min(3,Math.max(.002,camera.k*factor)),ratio=k/camera.k;camera.x=x-(x-camera.x)*ratio;camera.y=y-(y-camera.y)*ratio;camera.k=k;applyCamera();}
+function zoom(factor,x,y){
+ cameraAnimation++;
+ if(x==null||y==null){
+  const r=$('viewport').getBoundingClientRect();
+  x??=r.width/2;y??=r.height/2;
+ }
+ if(semantic)return semantic.controller.zoom(factor,x,y);
+ const k=Math.min(3,Math.max(.002,camera.k*factor)),ratio=k/camera.k;camera.x=x-(x-camera.x)*ratio;camera.y=y-(y-camera.y)*ratio;camera.k=k;applyCamera();}
 function center(){cameraAnimation++;semantic?.controller.cancel();const n=graph.nodes.get(focus),r=$('viewport').getBoundingClientRect();camera.k=1;if(semantic)graph.scale(camera.k);camera.x=r.width/2-(n.x+n.w/2);camera.y=r.height/2-(n.y+n.h/2);applyCamera();}
 function navigateTo(id){const n=graph.nodes.get(id);if(!n)return;const r=$('viewport').getBoundingClientRect(),k=1.35;$('search-results').hidden=true;$('search').value='';if(semantic)return semantic.controller.visit(n,r.width/2,r.height/2);animateCamera({k,x:r.width/2-(n.x+n.w/2)*k,y:r.height/2-(n.y+n.h/2)*k});}
 function notesHtml(notes,label='Примечания'){return notes?.length?`<div class="record-notes"><strong>${esc(label)}</strong><div class="note">${esc(notes.join('\n\n'))}</div></div>`:'';}
@@ -199,7 +206,7 @@ $('search-results').onclick=e=>{const p=e.target.closest('[data-person]');if(p)n
 $('zoom-in').onclick=()=>zoom(1.25);$('zoom-out').onclick=()=>zoom(.8);$('fit').onclick=fit;$('center').onclick=center;
 const pointers=new Map();let moved=false,lastClick=0;
 $('viewport').addEventListener('pointerdown',e=>{if(e.button!==0)return;cameraAnimation++;semantic?.controller.cancel();pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});moved=false;$('viewport').setPointerCapture(e.pointerId);});
-$('viewport').addEventListener('pointermove',e=>{if(!pointers.has(e.pointerId))return;const before=[...pointers.values()],old=pointers.get(e.pointerId),dx=e.clientX-old.x,dy=e.clientY-old.y;if(Math.abs(dx)+Math.abs(dy)>2)moved=true;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===2){const after=[...pointers.values()],dist=a=>Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y),r=$('viewport').getBoundingClientRect();const oldDist=dist(before);if(oldDist>0){if(semantic){camera.x+=dx/2;camera.y+=dy/2;}zoom(dist(after)/oldDist,(after[0].x+after[1].x)/2-r.left,(after[0].y+after[1].y)/2-r.top,true);}}else{camera.x+=dx;camera.y+=dy;applyCamera();}});
+$('viewport').addEventListener('pointermove',e=>{if(!pointers.has(e.pointerId))return;const before=[...pointers.values()],old=pointers.get(e.pointerId),dx=e.clientX-old.x,dy=e.clientY-old.y;if(Math.abs(dx)+Math.abs(dy)>2)moved=true;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===2){const after=[...pointers.values()],dist=a=>Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y),r=$('viewport').getBoundingClientRect();const oldDist=dist(before);if(oldDist>0){if(semantic){camera.x+=dx/2;camera.y+=dy/2;}zoom(dist(after)/oldDist,(after[0].x+after[1].x)/2-r.left,(after[0].y+after[1].y)/2-r.top);}}else{camera.x+=dx;camera.y+=dy;applyCamera();}});
 $('viewport').addEventListener('pointerup',e=>{pointers.delete(e.pointerId);if(!moved){const card=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-id]');if(card){showDetails(card.dataset.id);lastClick=Date.now();}}});$('viewport').addEventListener('pointercancel',e=>pointers.delete(e.pointerId));
 $('viewport').addEventListener('wheel',e=>{e.preventDefault();const r=$('viewport').getBoundingClientRect();const dy=semantic?e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?r.height:1):e.deltaY;zoom(Math.exp(-dy*.0015),e.clientX-r.left,e.clientY-r.top);},{passive:false});
 $('viewport').addEventListener('keydown',e=>{const card=e.target.closest('[data-id]');if(card&&(e.key==='Enter'||e.key===' ')){e.preventDefault();showDetails(card.dataset.id);return;}if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();semantic?.controller.cancel();camera.x+=e.key==='ArrowLeft'?60:e.key==='ArrowRight'?-60:0;camera.y+=e.key==='ArrowUp'?60:e.key==='ArrowDown'?-60:0;applyCamera();}if(e.key==='+'||e.key==='=')zoom(1.25);if(e.key==='-')zoom(.8);if(e.key==='0')fit();});document.addEventListener('keydown',e=>{if(e.key==='Escape')$('details').hidden=true;});
