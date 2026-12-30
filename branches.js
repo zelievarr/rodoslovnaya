@@ -1,4 +1,5 @@
 import {generationMap,layout,unconfirmedAncestry,spouseLabel} from './genealogy.js?v=atlas-1';
+import {familyLayout} from './geometry.js?v=contour-1';
 import {routingPlan,compactRoutingPlan,associationKey,associationLabel} from './routing.js?v=large-tree-1';
 
 const interpolateX=(a,b,t)=>a+(b-a)*t;
@@ -39,21 +40,23 @@ function packRow(row){
 // Plan paths in the whitespace of the final order. Each long connection
 // crosses intermediate rows through fixed slots, including on the way back.
 // The slot moves with its enclosing cards and never switches sides.
-export function planConnections(data,sets,rows,families,associations,hidePrivate,samples){
+export function planConnections(data,sets,rows,families,associations,hidePrivate,samples,trial=false){
   const uncertain=unconfirmedAncestry(data,sets.direct);
   const routes=[],groups=[],gutters=Array.from({length:rows.length+1},()=>[]);
+  const slotsByRow=trial?rows.map(()=>new Map()):null;
+  const paired=new Set();
   const group=(owner,members)=>{
     const g={owner,members,channels:new Set(members),lanes:new Map()};
     groups.push(g);
     return g;
   };
   function register(g,src,dst,opts){
-    const from=src.rank+Number(!opts.top),to=dst.rank+Number(!!opts.bottom);
+    const from=src.rank+Number(!opts.top&&!opts.reversePair),to=dst.rank+Number(!!opts.bottom);
     const step=Math.sign(to-from),slots=[];
     for(let i=from;;i+=step){
       g.lanes.set(i,0);
       if(i===to)break;
-      const row=rows[Math.min(i,i+step)],x=interpolateX(src.cx,dst.cx,(i-from+.5*step)/(to-from));
+      const rank=Math.min(i,i+step),row=rows[rank],x=interpolateX(src.cx,dst.cx,(i-from+.5*step)/(to-from));
       const end=row.cards.findIndex(n=>n.cx>=x);
       const next=end<0?row.cards.length:end;
       // Do not thread a long link through the junction of a couple.
@@ -62,7 +65,15 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
       const left=row.cards[k-1],right=row.cards[k];
       if(left)g.channels.add(left);
       if(right)g.channels.add(right);
-      slots.push({left,right,x});
+      const slot={left,right,x};
+      if(trial){
+        const spaces=slotsByRow[rank],key=left||right?k:x;
+        if(!spaces.has(key))spaces.set(key,new Map());
+        const owners=spaces.get(key);
+        if(!owners.has(g))owners.set(g,[]);
+        owners.get(g).push(slot);
+      }
+      slots.push(slot);
     }
     const route={g,src,dst,from,to,step,slots,...opts};
     routes.push(route);
@@ -78,7 +89,8 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
     const g=group(f.id,[...ps,...children]);
     const primary=ps.some(x=>x.direct)&&children.some(x=>x.direct);
     const color=primary?'#819273':'#b4bbaa',width=primary?1.8:1.35;
-    const together=ps.length===2&&a.mate===b;
+    const together=ps.length===2&&a.mate===b&&(!trial||!paired.has(a));
+    if(trial&&together){paired.add(a);paired.add(b);}
     const hidden=hidePrivate&&(f.private||[...f.parents,...f.children].some(id=>data.people.get(id)?.private));
     const title=hidden?'Личная семейная связь':'Семейная связь';
     if(together){
@@ -98,7 +110,8 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
       const disputed=links.some(l=>l.uncertain),adopted=links.some(l=>!l.biological);
       const unconfirmed=f.unconfirmedRelationship||uncertain.ancestors.has(c.id)||links.some(l=>uncertain.roots.has(l.parent));
       const caption=hidden?'':disputed?'Спорное родительство':adopted?'Приёмная связь':'';
-      const r=register(g,a,c,{mate:together?b:null,width,color:unconfirmed?'#a76552':color,
+      const reversePair=trial&&together&&a.direct&&b.direct&&a.rank===c.rank;
+      const r=register(g,a,c,{mate:together?b:null,reversePair,width,color:unconfirmed?'#a76552':color,
         dash:unconfirmed||disputed?'8 6':adopted?'2 5':'',caption,
         title:unconfirmed?'Родство не подтверждено':caption||title});
       port(c,'above',r,'end');
@@ -112,6 +125,10 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
     port(b,'associations',r,'end');
   }
   for(const row of rows)for(const n of row.cards){
+    if(trial&&n.associations?.length>1){
+      const length=({route:r})=>Math.abs(r.src.goal-r.dst.goal);
+      n.associations.sort((a,b)=>length(a)-length(b));
+    }
     for(const list of [n.below,n.above])list?.forEach(({route,end},i)=>{
       route[end]=(i-(list.length-1)/2)*Math.min(25,n.w*.42/list.length);
     });
@@ -120,6 +137,16 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
       const side=other.cx<n.cx?-1:1;
       route[end]=side*n.w*(.26+.16*i/n.associations.length);
     });
+  }
+  // Distinct long links using the same opening get distinct vertical
+  // tracks. All offsets fit even at the narrowest animated card gap.
+  if(trial)for(const spaces of slotsByRow)for(const owners of spaces.values()){
+    if(owners.size<2)continue;
+    let i=0;
+    for(const slots of owners.values()){
+      const shift=(i++/(owners.size-1)-.5)*16;
+      for(const slot of slots)slot.shift=shift;
+    }
   }
   // Start and destination must both fit the same routing lane.
   const share=(a,b)=>{
@@ -131,8 +158,9 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
     g.max=new Float64Array(samples.length).fill(-Infinity);
     for(const n of g.channels)for(let i=0;i<samples.length;i++){
       const x=samples[i][n.index];
-      g.min[i]=Math.min(g.min[i],x-n.w/2-14);
-      g.max[i]=Math.max(g.max[i],x+n.w/2+14);
+      const margin=n.w/2+(trial?0:14);
+      g.min[i]=Math.min(g.min[i],x-margin);
+      g.max[i]=Math.max(g.max[i],x+margin);
     }
     for(const i of g.lanes.keys())gutters[i].push(g);
   }
@@ -146,6 +174,51 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
     }
     return Math.max(1,lanes.length);
   });
+  if(trial){
+    // Reorder only occupied lanes. A shared family trunk is one interval.
+    // If A is above B it can only cut B's incoming or its own outgoing
+    // stems. Compare both orders without moving the family cards.
+    const ends=new Map();
+    for(const r of routes)if(r.from===r.to){
+      const g=r.g;
+      if(!ends.has(g))ends.set(g,new Map());
+      const ports=ends.get(g);
+      if(!ports.has(r.from))ports.set(r.from,{up:new Set(),down:new Set(),low:Infinity,high:-Infinity});
+      const p=ports.get(r.from);
+      const a=r.mate?junctionX(r):r.src.goal+(r.start??g.start??0);
+      const b=r.dst.goal+(r.end||0);
+      (r.top||r.reversePair?p.down:p.up).add(a);
+      (r.bottom?p.up:p.down).add(b);
+      p.low=Math.min(p.low,a,b);p.high=Math.max(p.high,a,b);
+    }
+    const hits=(p,ports)=>{
+      let count=0;
+      for(const x of ports)if(p.low<x&&x<p.high)count++;
+      return count;
+    };
+    for(const [i,list] of gutters.entries()){
+      if(heights[i]<2)continue;
+      const lanes=Array.from({length:heights[i]},()=>[]);
+      for(const g of list)lanes[g.lanes.get(i)].push(g);
+      for(let pass=0;pass<6;pass++){
+        let changed=false;
+        for(let l=1;l<lanes.length;l++){
+          let score=0;
+          for(const a of lanes[l-1])for(const b of lanes[l]){
+            const p=ends.get(a)?.get(i),q=ends.get(b)?.get(i);
+            if(!p||!q||p.high<=q.low||q.high<=p.low)continue;
+            score+=hits(p,q.up)+hits(q,p.down)-hits(q,p.up)-hits(p,q.down);
+          }
+          if(score>0){
+            [lanes[l-1],lanes[l]]=[lanes[l],lanes[l-1]];
+            changed=true;
+          }
+        }
+        if(!changed)break;
+      }
+      for(const [l,lane] of lanes.entries())for(const g of lane)g.lanes.set(i,l);
+    }
+  }
   for(const g of groups){delete g.channels;delete g.min;delete g.max;}
   // The channels and lane indices are stable. Only move their coordinates
   // if a newly admitted card actually needs more vertical space.
@@ -168,13 +241,14 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
   // Two unrelated vertical stems can line up perfectly across the same
   // gutter. In local layouts move the bottom endpoint just off that axis.
   {
-    const stems=gutters.map(()=>new Map());
+    const stems=gutters.map(()=>new Map()),tracks=trial?gutters.map(()=>new Set()):null;
     const reserve=(rank,x,owner)=>{
       const key=Math.round(x/4);
       stems[rank].set(key,owner);
+      if(trial)tracks[rank].add(Math.round(x*1e4));
     };
     for(const r of routes){
-      const x=r.mate?(r.src.goal+r.mate.goal)/2:r.src.goal+(r.start??r.g.start??0);
+      const x=r.mate?trial?junctionX(r):(r.src.goal+r.mate.goal)/2:r.src.goal+(r.start??r.g.start??0);
       if(!r.top)reserve(r.from,x,r.g.owner);
       if(r.bottom)reserve(r.to,r.dst.goal+(r.end||0),r.g.owner);
     }
@@ -192,10 +266,37 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
       if(r.top)nudge(r,r.from,r.src,'start');
       if(!r.bottom)nudge(r,r.to,r.dst,'end');
     }
+    if(trial)for(const [rank,spaces] of slotsByRow.entries())for(const owners of spaces.values()){
+      for(const [g,slots] of owners){
+        const {left,right,x,shift=0}=slots[0];
+        const l=left?left.goal+left.w/2:null,h=right?right.goal-right.w/2:null;
+        const mid=l==null?h==null?x:h-14:h==null?l+14:(l+h)/2;
+        const free=d=>[rank,rank+1].every(i=>{
+          const owner=stems[i].get(Math.round((mid+d)/4));
+          return !owner||owner===g.owner;
+        });
+        // A very dense opening may be narrower than the normal four-unit
+        // clearance. Keep separate axes even there, within the opening.
+        let d=[shift,0,6,-6,9,-9,3,-3].find(free);
+        if(d==null){
+          const count=tracks[rank].size+tracks[rank+1].size+1;
+          for(let i=0;i<count;i++){
+            d=i===0?shift:-9+18*(i-.5)/count;
+            const x=Math.round((mid+d)*1e4);
+            if(!tracks[rank].has(x)&&!tracks[rank+1].has(x))break;
+          }
+        }
+        for(const slot of slots)slot.shift=d;
+        reserve(rank,mid+d,g.owner);reserve(rank+1,mid+d,g.owner);
+      }
+    }
   }
   return {groups,routes,position};
 }
 
+function junctionX({g:{pair:{left,right}}}){
+  return (left.goal+left.w/2+right.goal-right.w/2)/2;
+}
 function slotCentre({left,right,x}){
   if(!left&&!right)return x;
   if(!left)return right.cx-right.occupied/2-14;
@@ -245,7 +346,7 @@ export function drawConnections({groups,routes},clip){
     const tail=[];
     let i=from;
     for(const slot of slots){
-      const sx=slotCentre(slot);
+      const sx=slotCentre(slot)+(slot.shift||0);
       tail.push([sx,g.lanes.get(i)],[sx,g.lanes.get(i+step)]);
       i+=step;
     }
@@ -267,8 +368,8 @@ export function treeBounds(nodes){
   return {x:x-80,y:y-150,w:right-x+160,h:bottom-y+300};
 }
 
-export function preparePedigree(data,eligible,sets,{measureCard=()=>{}}={}){
-  const {nodes:seed}=layout(data,new Set([...sets.direct].filter(id=>eligible.has(id))),sets,{directMode:true});
+export function preparePedigree(data,eligible,sets,{measureCard=()=>{},trial=false}={}){
+  const {nodes:seed}=(trial?familyLayout:layout)(data,new Set([...sets.direct].filter(id=>eligible.has(id))),sets,{directMode:true});
   const generations=generationMap(data,sets);
   const levels=[...new Set([...eligible].map(id=>generations.get(id)))].sort((a,b)=>a-b);
   const ranks=new Map(levels.map((gen,i)=>[gen,i]));
@@ -287,7 +388,7 @@ export function preparePedigree(data,eligible,sets,{measureCard=()=>{}}={}){
     s.h=all.get(s.id).h;
     directHeights.set(s.rank,Math.max(directHeights.get(s.rank)||0,s.h));
   }
-  if(seed.size>=700)compactRoutingPlan(seed,directHeights);
+  if(trial||seed.size>=700)compactRoutingPlan(seed,directHeights);
   else routingPlan(data,seed,directHeights);
   // Some pedigrees (e.g. multiple single-parent descendants) have
   // conflicting exact alignments in the legacy layout. Resolve only the

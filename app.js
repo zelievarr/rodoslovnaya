@@ -1,7 +1,7 @@
 import {savedGedcom,readView,saveView} from './storage.js?v=04a44ecce2d9';
 import {parseGedcom,lifespan,relatives,relationships,privacyVisible} from './genealogy.js?v=atlas-1';
-import {fullLayout} from './full.js?v=atlas-1';
-import {localLayout} from './local.js?v=atlas-1';
+import {fullLayout} from './full.js?v=contour-1';
+import {localLayout} from './local.js?v=contour-1';
 import {treeScene} from './scene.js?v=atlas-1';
 import {cameraController,bindCanvas} from './camera.js?v=atlas-1';
 import {archiveUI} from './archive.js?v=atlas-1';
@@ -15,7 +15,8 @@ let mode=settings?.mode==='full'?'full':'interactive';
 let hidePrivate=!!settings?.hidePrivate,showGodparents=!!settings?.showGodparents;
 let data,focus,sets,relations,eligible,opened,filename,fileKey,sourceText;
 let graph,renderer,graphs={},views={},savedBranches;
-let animation,saveTimer,toastTimer,ready=false;
+let trial=false,alternate={},referenceViews={},referenceBranches;
+let animation,finishRedraw,saveTimer,toastTimer,ready=false;
 
 const measure=document.createElement('canvas').getContext('2d');
 function wrap(text,width,font){measure.font=font;const lines=[];let line='';for(const word of String(text).split(/\s+/)){if(measure.measureText(word).width>width){if(line){lines.push(line);line='';}let part='';for(const c of word){if(measure.measureText(part+c).width>width){lines.push(part);part='';}part+=c;}line=part;}else if(measure.measureText(line+(line?' ':'')+word).width>width){lines.push(line);line=word;}else line+=(line?' ':'')+word;}if(line)lines.push(line);return lines;}
@@ -66,8 +67,19 @@ function remember(){
   if(!ready)return;
   clearTimeout(saveTimer);
   views[mode]=camera.view;
-  saveView({mode,focus,hidePrivate,showGodparents,fileKey,filename,views,
-    branches:graphs.interactive?.snapshot()??savedBranches});
+  let branches=graphs.interactive?.snapshot()??savedBranches;
+  if(trial&&graphs.interactive){
+    branches=alternate.interactive?.snapshot()??referenceBranches??{...branches,positions:null};
+  }
+  // The comparison switch lasts for this page only. Never restore trial
+  // coordinates into the normal layout on a later visit.
+  const savedViews=trial?{...referenceViews}:views;
+  if(trial)for(const key of Object.keys(graphs)){
+    if(!views[key])continue;
+    const anchor=viewAnchor(graphs[key],views[key]);
+    savedViews[key]=alternate[key]?atAnchor(alternate[key],anchor):anchor;
+  }
+  saveView({mode,focus,hidePrivate,showGodparents,fileKey,filename,views:savedViews,branches});
 }
 function queueSave(){
   clearTimeout(saveTimer);
@@ -100,17 +112,37 @@ function calculate(){
   sets=relatives(data,focus);
   relations=relationships(data,focus,sets);
   eligible=hidePrivate?privacyVisible(data,data.people.keys(),focus):new Set(data.people.keys());
-  graphs={};
+  graphs={};alternate={};referenceViews={};referenceBranches=null;
   render();
 }
-function render(){
+
+// Preserve the screen point of the nearest actual card, even when the
+// details panel reduces the available canvas or the view is between rows.
+function viewAnchor(from,view){
+  if(view.id)return view;
+  const r=archive.canvasArea(),{x,y,k}=view;
+  let best=Infinity,anchor;
+  for(const n of from.nodes.values()){
+    const sx=x+(n.x+n.w/2)*k,sy=y+(n.y+n.h/2)*k;
+    const visible=sx+n.w*k/2>=r.x&&sx-n.w*k/2<=r.x+r.width&&sy+n.h*k/2>=0&&sy-n.h*k/2<=r.height;
+    const d=(sx-r.x-r.width/2)**2+(sy-r.height/2)**2+(visible?0:1e12);
+    if(d<best){best=d;anchor={...view,id:n.id,sx,sy};}
+  }
+  return anchor||view;
+}
+function atAnchor(to,view){
+  const n=to.nodes.get(view.id);
+  if(!n)return {x:view.x,y:view.y,k:view.k};
+  return {x:view.sx-(n.x+n.w/2)*view.k,y:view.sy-(n.y+n.h/2)*view.k,k:view.k};
+}
+function render(compare=false){
   const local=mode==='interactive';
   if(!graphs[mode]){
-    const options={hidePrivate,showGodparents,measureCard,shownName,privateHidden};
+    const options={hidePrivate,showGodparents,measureCard,shownName,privateHidden,trial};
     const layout=local?localLayout:fullLayout;
     graphs[mode]=layout(data,eligible,sets,options);
     if(local&&savedBranches){
-      graphs[mode].restore(savedBranches,true);
+      graphs[mode].restore(trial?{...savedBranches,positions:null}:savedBranches,true);
       savedBranches=null;
     }
   }
@@ -120,16 +152,20 @@ function render(){
   $('godparents-option').hidden=!local;
   $('godparents-toggle').setAttribute('aria-checked',String(showGodparents));
   $('privacy-toggle').setAttribute('aria-checked',String(hidePrivate));
+  $('layout-toggle').setAttribute('aria-checked',String(trial));
   $('collapse-all').hidden=!local;
   $('count-direct').textContent=[...sets.direct].filter(id=>eligible.has(id)).length;
   const name=shownName(focus),life=shownLifespan(data.people.get(focus));
   $('focus-person').innerHTML=`<span class="avatar">${esc(name[0])}</span><span><strong>${esc(name)}</strong><small>${esc(life||(privateHidden(focus)?'Запись скрыта':'Даты не указаны'))}</small></span>`;
   renderer=treeScene(scene,graph,archive.card,esc);
-  const view=views[mode];
+  const view=views[mode]?.id?atAnchor(graph,views[mode]):views[mode];
   if(view&&['x','y','k'].every(key=>Number.isFinite(view[key]))&&view.k>=.002&&view.k<=3)camera.set(view);
   else fit();
   archive.refresh();
   updateActions();
+  if(compare&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+    scene.animate?.([{opacity:.62},{opacity:1}],{duration:140,easing:'ease-out'});
+  }
 }
 function paint(view){
   if(!renderer)return;
@@ -173,29 +209,45 @@ function settle(){
   cancelAnimationFrame(animation);
   if(graph.local&&graph.busy()){
     graph.finish();
-    drawBranches();
+    (finishRedraw||drawBranches)();
   }
+  finishRedraw=null;
 }
 // Only explicit branch operations schedule layout work.
-function changeBranches(change){
+function changeBranches(change,pinId){
   if(!graph.local)return;
   camera.cancel();
   archive.resetHover();
   settle();
+  delete alternate.interactive;
+  referenceBranches=null;
+  // Keep the clicked point on screen while the last gap closes. Let the
+  // layout recover exact original coordinates, even if the pin had moved.
+  const pin=trial&&graph.nodes.get(pinId);
+  let px=pin?.cx,py=pin?.y;
+  const redraw=()=>{
+    if(pin&&pin.ready&&(pin.cx!==px||pin.y!==py)){
+      const {x,y,k}=camera.view;
+      camera.set({x:x+(px-pin.cx)*k,y:y+(py-pin.y)*k,k});
+      px=pin.cx;py=pin.y;
+      updateActions();
+    }else drawBranches();
+  };
+  finishRedraw=redraw;
   change();
   if(matchMedia('(prefers-reduced-motion: reduce)').matches)graph.finish();
-  drawBranches();
+  redraw();
   const step=now=>{
     const busy=graph.tick(now);
-    drawBranches();
+    redraw();
     if(busy)animation=requestAnimationFrame(step);
-    else queueSave();
+    else{finishRedraw=null;queueSave();}
   };
   if(graph.busy())animation=requestAnimationFrame(step);
   queueSave();
 }
 function familyAction(action,id){
-  changeBranches(()=>action==='more'?graph.next(id):graph.collapse(id));
+  changeBranches(()=>action==='more'?graph.next(id):graph.collapse(id),action==='less'?id:null);
 }
 function clearSearch(){
   $('search').value='';
@@ -212,6 +264,8 @@ function locate(id){
   if(!eligible.has(id)||privateHidden(id))return;
   settle();
   if(graph.local&&!graph.has(id)){
+    delete alternate.interactive;
+    referenceBranches=null;
     graph.find(id);graph.finish();
     drawBranches();queueSave();
   }
@@ -249,6 +303,23 @@ function activate(target){
   else showDetails(card.dataset.id);
 }
 
+$('layout-toggle').onclick=()=>{
+  settle();camera.cancel();archive.resetHover();
+  views[mode]=camera.view;
+  if(!trial){
+    referenceViews={...views};
+    referenceBranches=savedBranches;
+  }
+  for(const key of Object.keys(graphs)){
+    if(views[key])views[key]=viewAnchor(graphs[key],views[key]);
+  }
+  if(graphs.interactive&&!alternate.interactive){
+    savedBranches=trial&&referenceBranches?referenceBranches:{...graphs.interactive.snapshot(),positions:null};
+  }
+  [graphs,alternate]=[alternate,graphs];
+  trial=!trial;
+  render(true);remember();
+};
 for(const input of document.querySelectorAll('input[name=mode]'))input.onchange=()=>{
   if(!input.checked||input.value===mode)return;
   settle();camera.cancel();
@@ -261,6 +332,7 @@ $('privacy-toggle').onclick=()=>{
   const filtered=parseGedcom(sourceText,{hidePrivate:!hidePrivate});
   views[mode]=camera.view;
   savedBranches=graphs.interactive?.snapshot()??savedBranches;
+  if(trial&&savedBranches)savedBranches={...savedBranches,positions:null};
   hidePrivate=!hidePrivate;
   data=filtered;
   clearSearch();
@@ -292,7 +364,7 @@ new ResizeObserver(([entry])=>{
   if(previousViewport&&graph){
     const dx=(width-previousViewport.width)/2,dy=(height-previousViewport.height)/2;
     if(Math.abs(dx)+Math.abs(dy)>.25){
-      const resized=v=>({...v,x:v.x+dx,y:v.y+dy});
+      const resized=v=>({...v,x:v.x+dx,y:v.y+dy,...(v.id?{sx:v.sx+dx,sy:v.sy+dy}:{})});
       for(const key in views)views[key]=resized(views[key]);
       camera.set(resized(camera.view));
       archive.reframe();

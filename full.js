@@ -1,4 +1,5 @@
 import {layout,unconfirmedAncestry,spouseLabel,EVENT_LABELS,dateRu} from './genealogy.js?v=atlas-1';
+import {familyLayout} from './geometry.js?v=contour-1';
 import {routingPlan,compactRoutingPlan,associationKey,associationLabel,routeLocal,associationRoute,optimizeFamilyLanes} from './routing.js?v=large-tree-1';
 
 // In very large pedigrees, use the same generation gutters without scoring
@@ -36,9 +37,9 @@ function extendBounds(bounds,points){
 }
 
 // Full-tree routing runs once per file, focus and privacy setting.
-export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=>{},
+export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=>{},trial=false,
   shownName=id=>data.people.get(id).name,privateHidden=id=>hidePrivate&&data.people.get(id)?.private}={}){
-  const graph=layout(data,eligible,sets,{directMode:false});
+  const graph=(trial?familyLayout:layout)(data,eligible,sets,{directMode:false});
   const {nodes,bounds}=graph;
   const rowH=new Map();
   for(const n of nodes.values()){
@@ -47,7 +48,7 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
     rowH.set(n.rank,Math.max(rowH.get(n.rank)||0,n.h));
   }
   const large=nodes.size>=700;
-  const plan=large?compactRoutingPlan(nodes,rowH):routingPlan(data,nodes,rowH);
+  const plan=trial?trialLanes(data,nodes,rowH):large?compactRoutingPlan(nodes,rowH):routingPlan(data,nodes,rowH);
   const unconfirmed=unconfirmedAncestry(data,sets.direct);
   bounds.h=plan.height+140;bounds.y=-100;
   const edges=[],linksByChild=new Map(),parentFamilies=new Map();
@@ -59,7 +60,7 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
   for(const family of data.families)if(family.parents.some(id=>nodes.has(id))){
     for(const child of family.children)parentFamilies.set(child,(parentFamilies.get(child)||0)+1);
   }
-  const compact=large&&compactRouter(nodes);
+  const compact=large&&!trial&&compactRouter(nodes);
   function add(owner,kind,points,style){
     extendBounds(bounds,points);
     edges.push({id:'edge-'+edges.length,owner,kind,points,alpha:1,dash:'',caption:'',...style});
@@ -74,7 +75,7 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
     const below=n=>plan.laneY(n.rank,owner);
     const above=n=>plan.laneY(n.rank-1,owner);
     const port=(n,side)=>plan.portX(n,side,owner);
-    const route=compact||((a,b)=>routeLocal(a,b,nodes,lane,edges,owner));
+    const route=trial?((a,b)=>plan.route(a,b,owner)):compact||((a,b)=>routeLocal(a,b,nodes,lane,edges,owner));
     const hidden=hidePrivate&&(family.private||[...family.parents,...family.children].some(privateHidden));
     const primary=parents.some(n=>n.direct)&&children.some(n=>n.direct);
     const color=primary?'#819273':'#b4bbaa';
@@ -93,7 +94,7 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
       continue;
     }
     const [a,b]=[...parents].sort((a,b)=>a.x-b.x);
-    const adjacent=parents.length===2&&a.rank===b.rank&&(large?b.x-a.x-a.w<45:
+    const adjacent=trial?plan.pairs.has(owner):parents.length===2&&a.rank===b.rank&&(large?b.x-a.x-a.w<45:
       ![...nodes.values()].some(n=>n.rank===a.rank&&n.x>a.x&&n.x<b.x));
     let hx,hy,exitY;
     if(adjacent){
@@ -103,12 +104,12 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
       add(owner,'pair',[[a.x+a.w,hy],[b.x,hy]],{color,width:1.5,title});
     }else{
       const anchor=parents.reduce((a,b)=>a.rank>b.rank?a:b);
-      hx=parents.length===1?anchor.cx:port(anchor,'bottom');
+      hx=parents.length===1&&!trial?anchor.cx:port(anchor,'bottom');
       hy=exitY=below(anchor);
       const marked=family.unconfirmedRelationship||children.some(c=>unconfirmed.ancestors.has(c.id))||
         family.parents.some(id=>unconfirmed.roots.has(id));
       for(const p of parents){
-        const px=parents.length===1?p.cx:port(p,'bottom');
+        const px=parents.length===1&&!trial?p.cx:port(p,'bottom');
         const points=[[px,p.y+p.h],...route([px,below(p)],[hx,hy])];
         add(owner,'stem',points,{
           endPerson:p.id,color:marked?'#a76552':color,width:1.4,dash:marked?'8 6':'',
@@ -122,18 +123,19 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
       const links=linksByChild.get(family.id+'|'+c.id)||[];
       const adopted=links.some(l=>!l.biological),disputed=links.some(l=>l.uncertain);
       const marked=family.unconfirmedRelationship||unconfirmed.ancestors.has(c.id)||links.some(l=>unconfirmed.roots.has(l.parent));
-      const cx=parentFamilies.get(c.id)===1?c.cx:port(c,'top');
+      const cx=parentFamilies.get(c.id)===1&&!trial?c.cx:port(c,'top');
       const caption=hidden?'':disputed?'Спорное родительство':adopted?'Приёмная связь':'';
       const title=marked?'Родство не подтверждено':hidden?'Личная семейная связь':
         caption||parents.map(n=>shownName(n.id)).join(' + ')+' → '+shownName(c.id);
-      const turns=c.rank===nextRank?[[hx,exitY],[cx,exitY]]:route([hx,exitY],[cx,above(c)]);
+      const turns=trial&&adjacent&&c.rank===a.rank?[[hx,above(c)],[cx,above(c)]]:
+        c.rank===nextRank?[[hx,exitY],[cx,exitY]]:route([hx,exitY],[cx,above(c)]);
       add(owner,'child',[[hx,hy],...turns,[cx,c.y]],{
         endPerson:c.id,color:marked?'#a76552':color,width:primary?1.8:1.35,
         dash:marked||disputed?'8 6':'',title,caption
       });
     }
   }
-  if(!large){
+  if(!large&&!trial){
     const changes=optimizeFamilyLanes(edges,plan.laneRows);
     for(const e of edges)if(e.marker)e.marker[1]=changes.get(e.owner+'|'+e.marker[1])??e.marker[1];
   }
@@ -152,7 +154,13 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
       const caption=hidden?'Личная связь':associationLabel(assoc.relation,data.people.get(assoc.id).sex);
       const upward=/^Восприем/.test(caption);
       let points;
-      if(large){
+      if(trial){
+        const fromAbove=b.rank<=a.rank;
+        const sx=plan.portX(a,fromAbove?'top':'bottom',owner,b);
+        const tx=plan.portX(b,b.rank<a.rank?'bottom':'top',owner,a);
+        const s=[sx,plan.laneY(a.rank-Number(fromAbove),owner)],t=[tx,plan.laneY(b.rank-Number(b.rank>=a.rank),owner)];
+        points=[[sx,fromAbove?a.y:a.y+a.h],...plan.route(s,t,owner),[tx,b.rank<a.rank?b.y+b.h:b.y]];
+      }else if(large){
         const sx=upward?a.x+a.w*(b.x<a.x?.25:.75):a.cx;
         const sy=upward?a.y:a.y+a.h,ty=upward?b.y+b.h:b.y;
         const from=[sx,plan.laneY(a.rank-Number(upward))],to=[b.cx,plan.laneY(b.rank-Number(!upward))];
@@ -164,10 +172,175 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
       });
     }
   }
+  if(trial){
+    plan.finish(edges);
+    for(const e of edges)extendBounds(bounds,e.points);
+  }
   graph.edges=clip=>{
     if(!clip||!large)return edges;
     return edges.filter(({points})=>points.some(([x])=>x>=clip.x)&&points.some(([x])=>x<=clip.right)
       &&points.some(([,y])=>y>=clip.y)&&points.some(([,y])=>y<=clip.bottom));
   };
   return graph;
+}
+
+// Provisional gutter coordinates are private to each owner. Once every
+// horizontal interval is known, families with disjoint intervals share the
+// middle lane. Intersecting intervals are ordered by the stems they would cut.
+function trialLanes(data,nodes,heights){
+  const rows=new Map(),gutters=new Map(),ports=new Map(),axes=new Map(),primary=new Set();
+  const pairs=new Set(),joined=new Set();
+  const gutter=r=>{
+    if(!gutters.has(r))gutters.set(r,{r,items:new Map(),stems:new Map()});
+    return gutters.get(r);
+  };
+  let top=0;
+  for(const [rank,h] of [...heights].sort((a,b)=>a[0]-b[0])){
+    rows.set(rank,{y:top,h,cards:[]});
+    const before=gutter(rank-1),after=gutter(rank);
+    before.y=top-125;after.y=top+h+125;
+    top+=h+250;
+  }
+  for(const n of nodes.values()){
+    const row=rows.get(n.rank);
+    row.cards.push(n);n.y=row.y+(row.h-n.h)/2;
+  }
+  for(const row of rows.values())row.cards.sort((a,b)=>a.x-b.x);
+  const mark=(n,side,owner,x)=>{
+    const g=gutter(n.rank-Number(side==='top'));
+    for(const d of [0,14,-14,28,-28,42,-42,56,-56,70,-70,84,-84]){
+      const key=Math.round((x+d)/7);
+      if(Math.abs(x+d-n.cx)>n.w*.465)continue;
+      if(g.stems.has(key)&&g.stems.get(key)!==owner)continue;
+      g.stems.set(key,owner);return x+d;
+    }
+    return x;
+  };
+  function reserve(n,side,owner){
+    const key=n.id+'|'+side;
+    if(!ports.has(key))ports.set(key,{n,side,items:new Map()});
+    ports.get(key).items.set(owner,n.cx);
+  }
+  for(const f of data.families){
+    const ps=f.parents.map(id=>nodes.get(id)).filter(Boolean);
+    if(!ps.length)continue;
+    const owner='family:'+f.id,cs=f.children.map(id=>nodes.get(id)).filter(Boolean);
+    if(cs.length)primary.add(owner);
+    const [a,b]=ps.slice().sort((a,b)=>a.x-b.x);
+    if(cs.length&&ps.length===2&&a.rank===b.rank&&b.x-a.x-a.w<45&&!joined.has(a)){
+      pairs.add(owner);joined.add(a);
+      for(const side of ['bottom','top'])if(cs.some(c=>(c.rank===a.rank)===(side==='top'))){
+        gutter(a.rank-Number(side==='top')).stems.set(Math.round((a.x+a.w+b.x)/14),owner);
+      }
+    }else if(ps.length>1||cs.length)for(const p of ps)reserve(p,cs.length?'bottom':'top',owner);
+    for(const c of cs)reserve(c,'top',owner);
+  }
+  for(const {n,side,items} of ports.values()){
+    let i=0;
+    const sorted=[...items.keys()].sort((a,b)=>Number(primary.has(b))-Number(primary.has(a)));
+    for(const owner of sorted){
+      const step=Math.min(32,n.w*.68/items.size);
+      const x=n.cx+(i%2===0?1:-1)*Math.ceil(i/2)*step;i++;
+      items.set(owner,mark(n,side,owner,x));
+    }
+  }
+  const portX=(n,side,owner,other)=>{
+    const normal=ports.get(n.id+'|'+side)?.items.get(owner);
+    if(normal!==undefined)return normal;
+    if(!owner.startsWith('association:'))return n.cx;
+    return mark(n,side,owner,n.cx+(other.cx<n.cx?-1:1)*n.w*.29);
+  };
+  function laneY(r,owner){
+    const g=gutter(r);
+    if(!g.items.has(owner)){
+      const y=g.y+g.items.size/(nodes.size+g.items.size+1);
+      const item={owner,y,lo:Infinity,hi:-Infinity,up:new Set(),down:new Set(),g};
+      g.items.set(owner,item);axes.set(y,item);
+    }
+    return g.items.get(owner).y;
+  }
+  function route(a,b,owner){
+    if(a[1]===b[1])return [a,b];
+    const i=axes.get(a[1]).g.r,j=axes.get(b[1]).g.r;
+    const step=Math.sign(j-i),points=[a];
+    let last=a;
+    for(let r=i;r!==j;r+=step){
+      const row=rows.get(Math.max(r,r+step));
+      if(!row)continue;
+      const left=gutter(r).stems,right=gutter(r+step).stems;
+      let nearest=Infinity,best;
+      const consider=x=>{
+        const key=Math.round(x/7);
+        if((left.has(key)&&left.get(key)!==owner)||(right.has(key)&&right.get(key)!==owner))return;
+        const score=Math.abs(last[0]-x)+Math.abs(b[0]-x)+.1*Math.abs(last[0]-x);
+        if(score<nearest){nearest=score;best=x;}
+      };
+      let low=-Infinity;
+      for(const n of row.cards){
+        const high=n.x-15;
+        if(low<=high){
+          consider(Math.min(high,Math.max(low,last[0])));
+          consider(Math.min(high,Math.max(low,b[0])));
+          if(Number.isFinite(low))consider(low);
+          consider(high);
+        }
+        low=n.x+n.w+15;
+      }
+      consider(Math.max(low,b[0]));consider(Math.max(low,last[0]));
+      // There cannot be more occupied exits than the two stem maps.
+      for(let i=0;best===undefined&&i<=left.size+right.size;i++)consider(low+14*i);
+      left.set(Math.round(best/7),owner);right.set(Math.round(best/7),owner);
+      last=[best,laneY(r+step,owner)];
+      points.push([best,laneY(r,owner)],last);
+    }
+    points.push(b);return points;
+  }
+  function finish(edges){
+    for(const e of edges)for(let i=1;i<e.points.length;i++){
+      const a=e.points[i-1],b=e.points[i],p=axes.get(a[1]),q=axes.get(b[1]);
+      if(p&&p===q){p.lo=Math.min(p.lo,a[0],b[0]);p.hi=Math.max(p.hi,a[0],b[0]);}
+      else{
+        if(p)(b[1]<a[1]?p.up:p.down).add(a[0]);
+        if(q)(a[1]<b[1]?q.up:q.down).add(b[0]);
+      }
+    }
+    function hits(a,ports){
+      let n=0;
+      for(const x of ports)if(a.lo<x&&x<a.hi)n++;
+      return n;
+    }
+    const before=(a,b)=>hits(a,b.up)+hits(b,a.down);
+    for(const g of gutters.values()){
+      const groups=[...g.items.values()].filter(p=>p.lo<p.hi).sort((a,b)=>a.lo-b.lo||a.hi-b.hi);
+      let active=[],depth=0;
+      for(const p of groups){
+        active=active.filter(a=>a.hi+15>=p.lo);
+        let low=-Infinity,high=Infinity,penalty=0;
+        const occupied=new Map();
+        for(const a of active){
+          const upper=before(p,a),lower=before(a,p);
+          penalty+=upper;
+          occupied.set(a.level,lower-upper);
+          if(lower<=upper)low=Math.max(low,a.level+1);
+          else high=Math.min(high,a.level-1);
+        }
+        let best=0,cost=Infinity;
+        for(let l=-depth-1;l<=depth+1;l++){
+          if(occupied.has(l)){penalty+=occupied.get(l);continue;}
+          if(low<=high&&(l<low||l>high))continue;
+          const v=Math.abs(l)*.01+(low>high?penalty:0);
+          if(v<cost){best=l;cost=v;}
+        }
+        p.level=best;active.push(p);
+        depth=Math.max(depth,Math.abs(best));
+      }
+      const pitch=Math.min(23,94/Math.max(1,depth));
+      for(const p of g.items.values())p.final=g.y+(p.level||0)*pitch;
+    }
+    for(const e of edges){
+      e.points=e.points.map(([x,y])=>[x,axes.get(y)?.final??y]);
+      if(e.marker)e.marker=[e.marker[0],axes.get(e.marker[1])?.final??e.marker[1]];
+    }
+  }
+  return {portX,laneY,route,finish,pairs,height:top};
 }

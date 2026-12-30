@@ -1,7 +1,7 @@
 // The visible set has four independent owners: lineage, pinned godparents,
 // manual neighbourhoods and search paths. The camera has no access to them.
 import {directWithGodparents,isGodparentRelation} from './genealogy.js?v=atlas-1';
-import {preparePedigree,generationCentres,planConnections,drawConnections,treeBounds,reveal} from './branches.js?v=atlas-1';
+import {preparePedigree,generationCentres,planConnections,drawConnections,treeBounds,reveal} from './branches.js?v=contour-1';
 
 function network(all){
   const adjacent=new Map(),cache=new Map();
@@ -163,7 +163,7 @@ function insertLocal(row,n,near,anchor,pending){
   a.splice(choice.k,0,n);
 }
 
-function localRoutes(data,sets,rows,families,associations,hidePrivate){
+function localRoutes(data,sets,rows,families,associations,hidePrivate,trial){
   const visible=new Set(),orig=[],dest=[];
   const drawn=rows.map(row=>{
     const cards=row.cards.filter(n=>n.ready);
@@ -188,7 +188,7 @@ function localRoutes(data,sets,rows,families,associations,hidePrivate){
     const cs=children.filter(c=>visible.has(c));
     if(ps.length>1||cs.length)here.push({f,parents:ps,children:cs});
   }
-  const plan=planConnections(data,sets,drawn,here,associations.filter(e=>visible.has(e.a)&&visible.has(e.b)),hidePrivate,[orig,dest]);
+  const plan=planConnections(data,sets,drawn,here,associations.filter(e=>visible.has(e.a)&&visible.has(e.b)),hidePrivate,[orig,dest],trial);
   return plan;
 }
 
@@ -227,10 +227,10 @@ export function localLayout(data,eligible,sets,options={}){
       last=n;
     }
   }
-  let wanted=new Set(base),routes,transition;
+  let wanted=new Set(base),routes,transition,restorePins;
   const appearing=new Map();
   function route(){
-    routes=localRoutes(data,sets,rows,families,associations,hidePrivate);
+    routes=localRoutes(data,sets,rows,families,associations,hidePrivate,options.trial);
   }
   function frame(){
     graph.revision++;
@@ -275,6 +275,7 @@ export function localLayout(data,eligible,sets,options={}){
 
   function place(anchor,now,compact=false){
     const pending=new Set(),moved=[];
+    let batch=pending,previous;
     for(const row of rows){
       row.cards=row.cards.filter(n=>n.ready);
       for(const n of row.cards)n.goal=n.cx;
@@ -291,10 +292,15 @@ export function localLayout(data,eligible,sets,options={}){
         const node=all.get(edge.id);
         if(node.ready||pending.has(node))linksHere.push({node,kind:edge.kind});
       }
-      const near=linksHere.find(e=>e.node===anchor)?.node||linksHere[0]?.node;
-      insertLocal(rows[n.rank],n,{goal:near?.goal??right+400,linksHere},anchor,pending);
+      // Reconstruct successive local insertions on the other scaffold in
+      // one pass, without replaying intermediate animations or routing.
+      const owner=restorePins?.get(id)??anchor;
+      if(restorePins&&previous!==owner){batch=new Set();previous=owner;}
+      const near=linksHere.find(e=>e.node===owner)?.node||linksHere[0]?.node;
+      insertLocal(rows[n.rank],n,{goal:near?.goal??right+400,linksHere},owner,batch);
       right=Math.max(right,n.goal+n.w/2);
       pending.add(n);
+      if(restorePins)batch.add(n);
     }
     for(const n of pending){
       n.cx=n.rest=n.goal;n.x=n.cx-n.w/2;n.y=rows[n.rank].centre-n.h/2;n.alpha=0;n.occupied=n.w;
@@ -437,7 +443,14 @@ export function localLayout(data,eligible,sets,options={}){
       if(path.length===1&&!direct.has(id)&&!searches.has(id)&&!base.has(id))continue;
       visits.set(id,{batch:ringsOf(id),depth,path});
     }
+    if(options.trial&&!saved.positions){
+      restorePins=new Map();
+      for(const [id,visit] of visits)for(const e of visit.batch){
+        if(e.level<=visit.depth&&!restorePins.has(e.id))restorePins.set(e.id,all.get(id));
+      }
+    }
     recalculate(null,performance.now());
+    restorePins=null;
     graph.finish();
     if(!saved.positions)return;
     const prior=new Map(saved.positions.map(([id,x,rest,y])=>[id,{x,rest,y}]));
