@@ -119,6 +119,24 @@ export function bridgePaths(edges,radius=6){
   const a=edge.points[i-1],b=edge.points[i];
   if(a[0]===b[0]&&a[1]!==b[1])vertical.push({edge,x:a[0],lo:Math.min(a[1],b[1]),hi:Math.max(a[1],b[1])});
  }
+ // Large trial trees still need bridges. Index the stems once so each
+ // horizontal inspects just the slice of the drawing that it spans.
+ const indexed=edges.length>=700;
+ if(indexed)vertical.sort((a,b)=>a.x-b.x);
+ function crossingsAt(edge,lo,hi,y){
+   let start=0,end=vertical.length;
+   if(indexed)while(start<end){
+     const mid=(start+end)>>>1;
+     if(vertical[mid].x<=lo+.1)start=mid+1;else end=mid;
+   }
+   const hits=new Set();
+   for(let i=start;i<vertical.length;i++){
+     const v=vertical[i];
+     if(indexed&&v.x>=hi-.1)break;
+     if(v.edge!==edge&&v.edge.owner!==edge.owner&&v.x>lo+.1&&v.x<hi-.1&&y>v.lo+.1&&y<v.hi-.1)hits.add(v.x);
+   }
+   return indexed?[...hits]:[...hits].sort((a,b)=>a-b);
+ }
  return edges.map(edge=>{
   if(!edge.points.length)return '';
   let d=`M${edge.points[0].join(',')}`;
@@ -126,7 +144,7 @@ export function bridgePaths(edges,radius=6){
    const a=edge.points[i-1],b=edge.points[i];
    if(a[1]!==b[1]||a[0]===b[0]){d+=` L${b.join(',')}`;continue;}
    const lo=Math.min(a[0],b[0]),hi=Math.max(a[0],b[0]),y=a[1],direction=Math.sign(b[0]-a[0]);
-   const crossings=[...new Set(vertical.filter(v=>v.edge!==edge&&v.edge.owner!==edge.owner&&v.x>lo+.1&&v.x<hi-.1&&y>v.lo+.1&&y<v.hi-.1).map(v=>v.x))].sort((a,b)=>a-b);
+   const crossings=crossingsAt(edge,lo,hi,y);
    const clusters=[];for(const x of crossings){const last=clusters.at(-1);if(last&&x-last.at(-1)<radius*2+2)last.push(x);else clusters.push([x]);}
    const jumps=clusters.map(c=>{const center=(c[0]+c.at(-1))/2;return {center,r:Math.min((c.at(-1)-c[0])/2+radius,center-lo-.1,hi-center-.1)};});
    if(direction<0)jumps.reverse();

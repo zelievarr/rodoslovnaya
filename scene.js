@@ -1,4 +1,4 @@
-import {bridgePaths,labelSegment,pathData} from './routing.js?v=large-tree-1';
+import {bridgePaths,labelSegment,pathData} from './routing.js?v=descent-1';
 
 // Keep text on an uninterrupted piece of its own line. Choosing among
 // gaps avoids covering a crossing with a text background or an eraser.
@@ -45,7 +45,7 @@ function captionGuide(edge,records,placed){
 // Keep the SVG scene and its keyboard/pointer handlers. Only reconcile the
 // viewport plus overscan. The logical graph and SVG export always include
 // every revealed person, including cards outside the viewport.
-export function treeScene(scene,graph,cardMarkup,esc){
+export function treeScene(scene,graph,cardMarkup,esc,trial=false){
   const ns='http://www.w3.org/2000/svg';
   const create=(name,parent)=>{
     const el=document.createElementNS(ns,name);
@@ -109,7 +109,8 @@ export function treeScene(scene,graph,cardMarkup,esc){
       card.remove();layer.people.delete(n);
     }
     const records=graph.edges(clip);
-    const paths=graph.nodes.size<700&&records.length<700?bridgePaths(records,graph.local?5:6):records.map(r=>pathData(r.points));
+    const showBridges=trial||(graph.nodes.size<700&&records.length<700);
+    const paths=showBridges?bridgePaths(records,graph.local?5:6):records.map(r=>pathData(r.points));
     visible.clear();
     const captions=[];
     records.forEach((r,i)=>{

@@ -1,7 +1,7 @@
 // The visible set has four independent owners: lineage, pinned godparents,
 // manual neighbourhoods and search paths. The camera has no access to them.
 import {directWithGodparents,isGodparentRelation} from './genealogy.js?v=atlas-1';
-import {preparePedigree,generationCentres,planConnections,drawConnections,treeBounds,reveal} from './branches.js?v=contour-1';
+import {preparePedigree,generationCentres,planConnections,drawConnections,treeBounds,reveal} from './branches.js?v=descent-1';
 
 function network(all){
   const adjacent=new Map(),cache=new Map();

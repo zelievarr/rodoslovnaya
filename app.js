@@ -1,8 +1,8 @@
 import {savedGedcom,readView,saveView} from './storage.js?v=04a44ecce2d9';
 import {parseGedcom,lifespan,relatives,relationships,privacyVisible} from './genealogy.js?v=atlas-1';
-import {fullLayout} from './full.js?v=contour-1';
-import {localLayout} from './local.js?v=contour-1';
-import {treeScene} from './scene.js?v=atlas-1';
+import {fullLayout} from './full.js?v=descent-1';
+import {localLayout} from './local.js?v=descent-1';
+import {treeScene} from './scene.js?v=descent-1';
 import {cameraController,bindCanvas} from './camera.js?v=atlas-1';
 import {archiveUI} from './archive.js?v=atlas-1';
 import {demo} from './demo.js?v=fe30088a95e8';
@@ -157,7 +157,7 @@ function render(compare=false){
   $('count-direct').textContent=[...sets.direct].filter(id=>eligible.has(id)).length;
   const name=shownName(focus),life=shownLifespan(data.people.get(focus));
   $('focus-person').innerHTML=`<span class="avatar">${esc(name[0])}</span><span><strong>${esc(name)}</strong><small>${esc(life||(privateHidden(focus)?'Запись скрыта':'Даты не указаны'))}</small></span>`;
-  renderer=treeScene(scene,graph,archive.card,esc);
+  renderer=treeScene(scene,graph,archive.card,esc,trial);
   const view=views[mode]?.id?atAnchor(graph,views[mode]):views[mode];
   if(view&&['x','y','k'].every(key=>Number.isFinite(view[key]))&&view.k>=.002&&view.k<=3)camera.set(view);
   else fit();

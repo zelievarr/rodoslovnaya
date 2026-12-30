@@ -1,5 +1,6 @@
 import {generationMap,layout,unconfirmedAncestry,spouseLabel} from './genealogy.js?v=atlas-1';
 import {familyLayout} from './geometry.js?v=contour-1';
+import {descentJunction,returnCost,straightRuns} from './descent.js?v=descent-1';
 import {routingPlan,compactRoutingPlan,associationKey,associationLabel} from './routing.js?v=large-tree-1';
 
 const interpolateX=(a,b,t)=>a+(b-a)*t;
@@ -51,17 +52,27 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
     return g;
   };
   function register(g,src,dst,opts){
-    const from=src.rank+Number(!opts.top&&!opts.reversePair),to=dst.rank+Number(!!opts.bottom);
+    // The relationship determines the ports, even across a pedigree loop.
+    // All children start on their family's single lane below the parents.
+    const from=src.rank+Number(!opts.top),to=dst.rank+Number(!!opts.bottom);
     const step=Math.sign(to-from),slots=[];
+    const returning=trial&&step<0&&!opts.top&&!opts.partner;
     for(let i=from;;i+=step){
       g.lanes.set(i,0);
       if(i===to)break;
-      const rank=Math.min(i,i+step),row=rows[rank],x=interpolateX(src.cx,dst.cx,(i-from+.5*step)/(to-from));
-      const end=row.cards.findIndex(n=>n.cx>=x);
-      const next=end<0?row.cards.length:end;
-      // Do not thread a long link through the junction of a couple.
-      const k=next&&row.cards[next-1].mate&&row.cards[next-1].side===-1?
-        (x<row.cards[next-1].cx+row.cards[next-1].w/2?next-1:next+1):next;
+      const rank=Math.min(i,i+step),row=rows[rank];
+      const x=returning?dst.goal:interpolateX(src.cx,dst.cx,(i-from+.5*step)/(to-from));
+      let k;
+      if(returning){
+        const source=g.pair?junctionX(g):src.goal;
+        k=returnGap(row.cards,source,x,g.join?.slots[from-i]);
+      }else{
+        const next=row.cards.findIndex(n=>n.cx>=x);
+        k=next<0?row.cards.length:next;
+        // Do not thread a long link through the junction of a couple.
+        const prev=row.cards[k-1];
+        if(prev?.mate&&prev.side===-1)k+=x<prev.cx+prev.w/2?-1:1;
+      }
       const left=row.cards[k-1],right=row.cards[k];
       if(left)g.channels.add(left);
       if(right)g.channels.add(right);
@@ -84,7 +95,7 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
     list.push({route,end});
   }
   for(const {parents,children,f} of families){
-    const ps=[...parents].sort((a,b)=>Number(b.direct)-Number(a.direct));
+    const ps=[...parents].sort((a,b)=>(trial&&children.length?b.rank-a.rank:0)||Number(b.direct)-Number(a.direct));
     const [a,b]=ps;
     const g=group(f.id,[...ps,...children]);
     const primary=ps.some(x=>x.direct)&&children.some(x=>x.direct);
@@ -102,6 +113,10 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
       const status=spouseLabel(data,a.id,partner.id);
       const caption=hidden?'Личная связь':children.length?'Семья':status.startsWith('гражданск')?'Гражданский брак':status==='партнёр'?'Партнёрство':'Брак';
       const r=register(g,a,partner,{bottom:true,color,width:1.5,title,caption,partner:true});
+      if(trial&&ps.length===2&&children.length){
+        g.join=r;
+        g.rails=new Map();
+      }
       port(partner,'below',r,'end');
     }
     for(const c of children){
@@ -110,8 +125,7 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
       const disputed=links.some(l=>l.uncertain),adopted=links.some(l=>!l.biological);
       const unconfirmed=f.unconfirmedRelationship||uncertain.ancestors.has(c.id)||links.some(l=>uncertain.roots.has(l.parent));
       const caption=hidden?'':disputed?'Спорное родительство':adopted?'Приёмная связь':'';
-      const reversePair=trial&&together&&a.direct&&b.direct&&a.rank===c.rank;
-      const r=register(g,a,c,{mate:together?b:null,reversePair,width,color:unconfirmed?'#a76552':color,
+      const r=register(g,a,c,{mate:together?b:null,width,color:unconfirmed?'#a76552':color,
         dash:unconfirmed||disputed?'8 6':adopted?'2 5':'',caption,
         title:unconfirmed?'Родство не подтверждено':caption||title});
       port(c,'above',r,'end');
@@ -185,9 +199,9 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
       const ports=ends.get(g);
       if(!ports.has(r.from))ports.set(r.from,{up:new Set(),down:new Set(),low:Infinity,high:-Infinity});
       const p=ports.get(r.from);
-      const a=r.mate?junctionX(r):r.src.goal+(r.start??g.start??0);
+      const a=r.mate?junctionX(g):r.src.goal+(r.start??g.start??0);
       const b=r.dst.goal+(r.end||0);
-      (r.top||r.reversePair?p.down:p.up).add(a);
+      (r.top?p.down:p.up).add(a);
       (r.bottom?p.up:p.down).add(b);
       p.low=Math.min(p.low,a,b);p.high=Math.max(p.high,a,b);
     }
@@ -233,7 +247,9 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
       const end=next?next.centre-next.height/2:y+110;
       const pitch=Math.min(19,(end-y-36)/heights[i]);
       for(let j=0;j<gutter.length;j++){
-        gutter[j].lanes.set(i,(y+end)/2+fractions[i][j]*pitch);
+        const g=gutter[j];
+        g.lanes.set(i,(y+end)/2+fractions[i][j]*pitch);
+        if(g.rails)g.rails.set(i,g.lanes.get(i)-pitch/2);
       }
     }
   }
@@ -248,7 +264,7 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
       if(trial)tracks[rank].add(Math.round(x*1e4));
     };
     for(const r of routes){
-      const x=r.mate?trial?junctionX(r):(r.src.goal+r.mate.goal)/2:r.src.goal+(r.start??r.g.start??0);
+      const x=r.mate?trial?junctionX(r.g):(r.src.goal+r.mate.goal)/2:r.src.goal+(r.start??r.g.start??0);
       if(!r.top)reserve(r.from,x,r.g.owner);
       if(r.bottom)reserve(r.to,r.dst.goal+(r.end||0),r.g.owner);
     }
@@ -290,20 +306,45 @@ export function planConnections(data,sets,rows,families,associations,hidePrivate
         reserve(rank,mid+d,g.owner);reserve(rank+1,mid+d,g.owner);
       }
     }
+    if(trial)for(const g of groups)if(g.join){
+      const {src,dst,from,slots,end}=g.join;
+      const a=src.goal+(g.start||0),b=slots.length?slotCentre(slots[0],true):dst.goal+end;
+      const x=descentJunction(a,b,v=>{
+        const owner=stems[from].get(Math.round(v/4));
+        return owner&&owner!==g.owner;
+      });
+      g.offset=x-(a+b)/2;
+      reserve(from,x,g.owner);
+    }
   }
-  return {groups,routes,position};
+  return {groups,routes,position,trial};
 }
 
-function junctionX({g:{pair:{left,right}}}){
+// Turn back up beside the child, staying on the siblings' lane for as
+// long as possible. Keep the same gap between neighbours while they move.
+function returnGap(cards,source,target,partnerSlot){
+  let best=Infinity,index=0;
+  for(let k=0;k<=cards.length;k++){
+    const left=cards[k-1],right=cards[k];
+    if(left?.mate&&left.mate===right)continue;
+    if(partnerSlot&&partnerSlot.left===left&&partnerSlot.right===right)continue;
+    const low=left?left.goal+left.w/2:-Infinity,high=right?right.goal-right.w/2:Infinity;
+    const x=!left?high-14:!right?low+14:(low+high)/2;
+    const cost=returnCost(x,source,target);
+    if(cost<best){best=cost;index=k;}
+  }
+  return index;
+}
+function junctionX({pair:{left,right}}){
   return (left.goal+left.w/2+right.goal-right.w/2)/2;
 }
-function slotCentre({left,right,x}){
-  if(!left&&!right)return x;
-  if(!left)return right.cx-right.occupied/2-14;
-  if(!right)return left.cx+left.occupied/2+14;
-  return (left.cx+left.occupied/2+right.cx-right.occupied/2)/2;
+function slotCentre({left,right,x,shift=0},goal=false){
+  if(!left&&!right)return x+shift;
+  const l=left&&(goal?left.goal:left.cx)+left.occupied/2;
+  const r=right&&(goal?right.goal:right.cx)-right.occupied/2;
+  return (!left?r-14:!right?l+14:(l+r)/2)+shift;
 }
-export function drawConnections({groups,routes},clip){
+export function drawConnections({groups,routes,trial},clip){
   const edges=[];
   function emit(style,key,points,alpha,marker){
     if(alpha<=0)return;
@@ -315,6 +356,7 @@ export function drawConnections({groups,routes},clip){
       }
       if(left||right||above||below)return;
     }
+    if(trial&&points.length>2)points=straightRuns(points);
     const owner=style.g?.owner??style.owner;
     const base=style.localKey??=owner+'|'+(style.src?.id??'pair')+'|'+(style.dst?.id??'')+'|'+(marker?'dot':'')+'|'+style.color+'|'+(style.caption||'')+'|'+(style.partner?'p':'c');
     edges.push({source:style.src?.id,kind:style.top?'association':style.partner||!style.dst?'pair':'child',
@@ -327,6 +369,10 @@ export function drawConnections({groups,routes},clip){
     g.mid=[(l+r)/2,y];
     const alpha=Math.min(left.alpha,right.alpha);
     emit({owner:g.owner,color,title},g,[[l,y],[r,y]],alpha,g.members.length>2?g.mid:null);
+  }else if(g.join){
+    const {src,dst,slots,end,from}=g.join;
+    const a=src.cx+(g.start||0),b=slots.length?slotCentre(slots[0]):dst.cx+end;
+    g.mid=[(a+b)/2+g.offset,g.rails.get(from)];
   }
   for(const r of routes){
     const {g,src,dst,from,to,step,slots,top,bottom}=r;
@@ -335,25 +381,30 @@ export function drawConnections({groups,routes},clip){
     const x=src.cx+(r.start??g.start??0),y=top?src.y:src.y+src.h;
     const end=dst.cx+(r.end||0);
     const endY=bottom?dst.y+dst.h:dst.y;
-    const lane=g.lanes.get(from);
+    const lanes=r===g.join?g.rails:g.lanes;
+    const lane=lanes.get(from);
     // Most links use one gutter. Reject those entirely outside the viewport
     // before allocating paths. Include both stems during a spouse's fade.
     if(clip&&from===to){
-      const mx=r.mate?g.mid[0]:x,my=r.mate?g.mid[1]:y;
+      const mx=g.mid?.[0]??x,my=g.mid?.[1]??y;
       if(Math.max(x,mx,end)<clip.x||Math.min(x,mx,end)>clip.right||
          Math.max(y,my,lane,endY)<clip.y||Math.min(y,my,lane,endY)>clip.bottom)continue;
     }
     const tail=[];
     let i=from;
     for(const slot of slots){
-      const sx=slotCentre(slot)+(slot.shift||0);
-      tail.push([sx,g.lanes.get(i)],[sx,g.lanes.get(i+step)]);
+      const sx=slotCentre(slot);
+      tail.push([sx,lanes.get(i)],[sx,lanes.get(i+step)]);
       i+=step;
     }
-    tail.push([end,g.lanes.get(to)],[end,endY]);
+    tail.push([end,lanes.get(to)],[end,endY]);
+    if(r===g.join){
+      emit(r,r,[[x,y],[x,lane],...tail],alpha,g.mid);
+      continue;
+    }
     // Crossfade the single-parent stem into the couple stem in the same
     // gutter. Sliding its origin across a parent would cut through the card.
-    const pairAlpha=r.mate?r.mate.alpha:0;
+    const pairAlpha=r.mate?.alpha??g.join?.dst.alpha??0;
     if(pairAlpha<1)emit(r,r,[[x,y],[x,lane],...tail],alpha*(1-pairAlpha));
     if(pairAlpha>0)emit(r,r.mateKey??={},[g.mid,[g.mid[0],lane],...tail],alpha*pairAlpha);
   }

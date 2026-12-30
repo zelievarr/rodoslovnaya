@@ -1,5 +1,6 @@
 import {layout,unconfirmedAncestry,spouseLabel,EVENT_LABELS,dateRu} from './genealogy.js?v=atlas-1';
 import {familyLayout} from './geometry.js?v=contour-1';
+import {descentJunction,returnCost,straightRuns} from './descent.js?v=descent-1';
 import {routingPlan,compactRoutingPlan,associationKey,associationLabel,routeLocal,associationRoute,optimizeFamilyLanes} from './routing.js?v=large-tree-1';
 
 // In very large pedigrees, use the same generation gutters without scoring
@@ -75,7 +76,7 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
     const below=n=>plan.laneY(n.rank,owner);
     const above=n=>plan.laneY(n.rank-1,owner);
     const port=(n,side)=>plan.portX(n,side,owner);
-    const route=trial?((a,b)=>plan.route(a,b,owner)):compact||((a,b)=>routeLocal(a,b,nodes,lane,edges,owner));
+    const route=trial?((a,b,back)=>plan.route(a,b,owner,back)):compact||((a,b)=>routeLocal(a,b,nodes,lane,edges,owner));
     const hidden=hidePrivate&&(family.private||[...family.parents,...family.children].some(privateHidden));
     const primary=parents.some(n=>n.direct)&&children.some(n=>n.direct);
     const color=primary?'#819273':'#b4bbaa';
@@ -108,9 +109,24 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
       hy=exitY=below(anchor);
       const marked=family.unconfirmedRelationship||children.some(c=>unconfirmed.ancestors.has(c.id))||
         family.parents.some(id=>unconfirmed.roots.has(id));
+      const stems=[];
       for(const p of parents){
         const px=parents.length===1&&!trial?p.cx:port(p,'bottom');
         const points=[[px,p.y+p.h],...route([px,below(p)],[hx,hy])];
+        stems.push(points);
+      }
+      if(trial&&parents.length===1){
+        // Keep the stem/child boundary in the clear strip next to the card.
+        // Splitting a straight drop on a crossing would suppress its bridge.
+        hy=anchor.y+anchor.h+16;
+        stems[0]=[stems[0][0],[hx,hy]];
+      }else if(trial){
+        // A union routed below separated parents needs its own horizontal
+        // segment, with the children's lane immediately below the junction.
+        [hx,hy]=plan.join(stems,exitY);
+      }
+      for(const [i,p] of parents.entries()){
+        const points=stems[i];
         add(owner,'stem',points,{
           endPerson:p.id,color:marked?'#a76552':color,width:1.4,dash:marked?'8 6':'',
           title:marked?'Родство не подтверждено':'Семейная связь',caption:parents.length>1?'Семья':''
@@ -127,8 +143,8 @@ export function fullLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=
       const caption=hidden?'':disputed?'Спорное родительство':adopted?'Приёмная связь':'';
       const title=marked?'Родство не подтверждено':hidden?'Личная семейная связь':
         caption||parents.map(n=>shownName(n.id)).join(' + ')+' → '+shownName(c.id);
-      const turns=trial&&adjacent&&c.rank===a.rank?[[hx,above(c)],[cx,above(c)]]:
-        c.rank===nextRank?[[hx,exitY],[cx,exitY]]:route([hx,exitY],[cx,above(c)]);
+      // Even a child placed above the couple shares the lower sibling lane.
+      const turns=c.rank===nextRank?[[hx,exitY],[cx,exitY]]:route([hx,exitY],[cx,above(c)],c.rank<nextRank);
       add(owner,'child',[[hx,hy],...turns,[cx,c.y]],{
         endPerson:c.id,color:marked?'#a76552':color,width:primary?1.8:1.35,
         dash:marked||disputed?'8 6':'',title,caption
@@ -229,9 +245,7 @@ function trialLanes(data,nodes,heights){
     const [a,b]=ps.slice().sort((a,b)=>a.x-b.x);
     if(cs.length&&ps.length===2&&a.rank===b.rank&&b.x-a.x-a.w<45&&!joined.has(a)){
       pairs.add(owner);joined.add(a);
-      for(const side of ['bottom','top'])if(cs.some(c=>(c.rank===a.rank)===(side==='top'))){
-        gutter(a.rank-Number(side==='top')).stems.set(Math.round((a.x+a.w+b.x)/14),owner);
-      }
+      gutter(a.rank).stems.set(Math.round((a.x+a.w+b.x)/14),owner);
     }else if(ps.length>1||cs.length)for(const p of ps)reserve(p,cs.length?'bottom':'top',owner);
     for(const c of cs)reserve(c,'top',owner);
   }
@@ -259,7 +273,35 @@ function trialLanes(data,nodes,heights){
     }
     return g.items.get(owner).y;
   }
-  function route(a,b,owner){
+  function join(stems,y){
+    const lane=axes.get(y),{stems:used}=lane.g;
+    const xs=stems.map(points=>points.at(-2)[0]);
+    const x=descentJunction(Math.min(...xs),Math.max(...xs),v=>{
+      const owner=used.get(Math.round(v/7));
+      return owner&&owner!==lane.owner;
+    });
+    used.set(Math.round(x/7),lane.owner);
+    // Keep the rails and the children's lane together during optimization.
+    // Reserve the entire path to the more distant spouse, including every
+    // intermediate opening, so a return to a child cannot reuse it.
+    const railFor=p=>{
+      if(!p.rail){
+        p.rail=p.y+2;
+        axes.set(p.rail,p);
+      }
+      return p.rail;
+    };
+    for(const points of stems){
+      for(let j=1;j<points.length;j++){
+        const p=axes.get(points[j][1]);
+        points[j][1]=railFor(p);
+        (p.partnerPorts??=new Set()).add(Math.round(points[j][0]/7));
+      }
+      points[points.length-1]=[x,lane.rail];
+    }
+    return [x,lane.rail];
+  }
+  function route(a,b,owner,returning=false){
     if(a[1]===b[1])return [a,b];
     const i=axes.get(a[1]).g.r,j=axes.get(b[1]).g.r;
     const step=Math.sign(j-i),points=[a];
@@ -268,14 +310,20 @@ function trialLanes(data,nodes,heights){
       const row=rows.get(Math.max(r,r+step));
       if(!row)continue;
       const left=gutter(r).stems,right=gutter(r+step).stems;
+      const partner=returning&&gutter(r).items.get(owner)?.partnerPorts;
       let nearest=Infinity,best;
       const consider=x=>{
         const key=Math.round(x/7);
+        if(partner&&partner.has(key))return;
         if((left.has(key)&&left.get(key)!==owner)||(right.has(key)&&right.get(key)!==owner))return;
-        const score=Math.abs(last[0]-x)+Math.abs(b[0]-x)+.1*Math.abs(last[0]-x);
+        // A return must not retrace the descending trunk or the final
+        // drop. Prefer a gap near the child over an early turn upwards.
+        if(returning&&((r===i&&Math.abs(x-a[0])<12)||(r+step===j&&Math.abs(x-b[0])<12)))return;
+        const score=returning?returnCost(x,last[0],b[0]):
+          Math.abs(last[0]-x)+Math.abs(b[0]-x)+.1*Math.abs(last[0]-x);
         if(score<nearest){nearest=score;best=x;}
       };
-      let low=-Infinity;
+      let low=-Infinity,previous;
       for(const n of row.cards){
         const high=n.x-15;
         if(low<=high){
@@ -283,12 +331,16 @@ function trialLanes(data,nodes,heights){
           consider(Math.min(high,Math.max(low,b[0])));
           if(Number.isFinite(low))consider(low);
           consider(high);
+        }else if(returning&&!joined.has(previous)&&n.x-previous.x-previous.w>=24){
+          // A narrow opening is still usable unless a spouse link occupies it.
+          consider((previous.x+previous.w+n.x)/2);
         }
         low=n.x+n.w+15;
+        previous=n;
       }
       consider(Math.max(low,b[0]));consider(Math.max(low,last[0]));
       // There cannot be more occupied exits than the two stem maps.
-      for(let i=0;best===undefined&&i<=left.size+right.size;i++)consider(low+14*i);
+      for(let n=0;best===undefined&&n<=left.size+right.size+(partner?.size||0)+4;n++)consider(low+14*n);
       left.set(Math.round(best/7),owner);right.set(Math.round(best/7),owner);
       last=[best,laneY(r+step,owner)];
       points.push([best,laneY(r,owner)],last);
@@ -335,12 +387,15 @@ function trialLanes(data,nodes,heights){
         depth=Math.max(depth,Math.abs(best));
       }
       const pitch=Math.min(23,94/Math.max(1,depth));
-      for(const p of g.items.values())p.final=g.y+(p.level||0)*pitch;
+      for(const p of g.items.values()){
+        p.final=g.y+(p.level||0)*pitch;
+        if(p.rail)axes.set(p.rail,{final:p.final-pitch/2});
+      }
     }
     for(const e of edges){
-      e.points=e.points.map(([x,y])=>[x,axes.get(y)?.final??y]);
+      e.points=straightRuns(e.points.map(([x,y])=>[x,axes.get(y)?.final??y]));
       if(e.marker)e.marker=[e.marker[0],axes.get(e.marker[1])?.final??e.marker[1]];
     }
   }
-  return {portX,laneY,route,finish,pairs,height:top};
+  return {portX,laneY,route,join,finish,pairs,height:top};
 }
