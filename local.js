@@ -1,7 +1,7 @@
-// Local exploration has no global disclosure schedule. A visit owns its
-// neighbourhood and the real path back to the backbone independently.
-import {isGodparentRelation} from './genealogy.js?v=semantic-1';
-import {preparePedigree,generationCentres,overviewBounds,planConnections,drawConnections,zoomBounds,reveal} from './semantic.js?v=folio-1';
+// The visible set has four independent owners: lineage, pinned godparents,
+// manual neighbourhoods and search paths. The camera has no access to them.
+import {directWithGodparents,isGodparentRelation} from './genealogy.js?v=atlas-1';
+import {preparePedigree,generationCentres,planConnections,drawConnections,treeBounds,reveal} from './branches.js?v=atlas-1';
 
 function network(all){
   const adjacent=new Map(),cache=new Map();
@@ -70,12 +70,7 @@ function network(all){
       }
     }
     const ends=[12,22,32,40];
-    let last=0;
-    for(const [i,end] of ends.entries()){
-      const batch=result.filter(e=>e.cost>last&&e.cost<=end);
-      batch.forEach((e,j)=>e.at=i+.12+.77*j/Math.max(1,batch.length-1));
-      last=end;
-    }
+    for(const entry of result)entry.level=1+ends.findIndex(limit=>entry.cost<=limit);
     return result;
   }
 
@@ -175,7 +170,7 @@ function localRoutes(data,sets,rows,families,associations,hidePrivate){
     for(const n of cards){
       visible.add(n);orig[n.index]=n.cx;dest[n.index]=n.goal;
       n.below=n.above=n.associations=n.side=n.mate=undefined;
-      n.start=n.direct?-1:0;
+
     }
     // Reserve the gap only for adjacent spouses, even after multiple unions.
     for(let i=1;i<cards.length;i++){
@@ -215,12 +210,13 @@ function compactLocal(row,anchor){
 }
 
 export function localLayout(data,eligible,sets,options={}){
-  const {hidePrivate=false,width=1000,height=800}=options;
+  const {hidePrivate=false,showGodparents=false}=options;
   const prepared=preparePedigree(data,eligible,sets,options);
   const {all,rows,families,associations,seed}=prepared;
   const net=network(all);
   const nodes=new Map(),visits=new Map(),searches=new Map();
-  const graph={all,rows,nodes,visits,searches,local:true,progress:0,scale(){},maxZoom:1.32,visitScale:1.05};
+  const direct=new Set(seed.keys()),base=new Set(direct);
+  const graph={all,rows,nodes,visits,searches,base,local:true,revision:0};
   for(const row of rows){
     row.cards=row.cards.filter(n=>n.direct).sort((a,b)=>a.home-b.home);
     let last;
@@ -231,20 +227,19 @@ export function localLayout(data,eligible,sets,options={}){
       last=n;
     }
   }
-  let wanted=new Set(seed.keys()),routes,transition;
+  let wanted=new Set(base),routes,transition;
   const appearing=new Map();
   function route(){
     routes=localRoutes(data,sets,rows,families,associations,hidePrivate);
   }
   function frame(){
-    graph.progress++;
-    graph.bounds=zoomBounds(nodes);
+    graph.revision++;
+    graph.bounds=treeBounds(nodes);
   }
   route();frame();
-  Object.assign(graph,overviewBounds(prepared,graph.bounds,width,height));
   graph.edges=clip=>drawConnections(routes,clip);
   graph.neighbours=net.neighbours;
-  graph.hidden=id=>net.neighbours(id).filter(e=>!nodes.has(e.id));
+  graph.hidden=id=>net.neighbours(id).filter(e=>!wanted.has(e.id));
   const rings=new Map();
   function ringsOf(id){
     if(!rings.has(id))rings.set(id,net.neighbourhood(id));
@@ -261,25 +256,20 @@ export function localLayout(data,eligible,sets,options={}){
   graph.has=id=>wanted.has(id);
 
   function recalculate(anchor,now){
-    const desired=new Set(seed.keys());
+    const desired=new Set(base);
     for(const path of searches.values())for(const id of path)desired.add(id);
     for(const visit of visits.values()){
       for(const id of visit.path)desired.add(id);
-      for(const e of visit.batch)if(e.at<=visit.depth)desired.add(e.id);
+      for(const e of visit.batch)if(e.level<=visit.depth)desired.add(e.id);
     }
     const changed=desired.size!==wanted.size||[...desired].some(id=>!wanted.has(id));
     wanted=desired;
-    if(!changed){graph.progress++;return;}
+    if(!changed){graph.revision++;return;}
     const removed=[...nodes.values()].filter(n=>!wanted.has(n.id));
     if(removed.length){
       for(const n of removed)appearing.delete(n);
       transition={remove:true,anchor,now,removed:removed.map(n=>[n,n.alpha])};
       frame();
-    }else if(anchor&&transition?.anchor===anchor&&!transition.remove){
-      // A stream of wheel events can request many relatives during one
-      // movement. Finish the current displacement at its original speed,
-      // then project the latest union once, without queuing individual steps.
-      transition.more=true;
     }else place(anchor,now);
   }
 
@@ -323,8 +313,7 @@ export function localLayout(data,eligible,sets,options={}){
       distance=Math.max(distance,Math.abs(row.centre-centres[i]),Math.abs(row.height-heights[i])/2);
       vertical.push({row,y:row.centre,h:row.height,target:centres[i],height:heights[i]});
     }
-    // Retarget from the current frame. During a sustained gesture admit
-    // newly cleared slots immediately, never restart an entire fade.
+    // Admit cards as soon as their slots are free, without restarting existing fades.
     const duration=distance?Math.min(640,110+distance*.43):0;
     transition={now,moved,pending,vertical,duration,anchor};
     admit(now);
@@ -376,7 +365,6 @@ export function localLayout(data,eligible,sets,options={}){
       else if(t.vertical.length)routes.position(rows);
       if(u===1){
         transition=null;
-        if(t.more)place(t.anchor,now);
       }
     }
     frame();
@@ -388,31 +376,31 @@ export function localLayout(data,eligible,sets,options={}){
     for(let i=0;graph.busy()&&i<4;i++)graph.tick(now+=1000);
   };
   function pathBack(id){
-    const link=net.pathTo(id,x=>seed.has(x),wanted);
-    if(link.length>1||seed.has(id))return link;
+    const link=net.pathTo(id,x=>direct.has(x),wanted);
+    if(link.length>1||direct.has(id))return link;
     // Keep an explored independent component tethered to its searched
     // person, without ever fabricating a path to the main component.
     return net.pathTo(id,x=>searches.has(x),wanted);
   }
-  graph.expand=(id,amount,now=performance.now())=>{
-    if(!wanted.has(id)||!nodes.has(id)||amount<=0)return;
-    let v=visits.get(id);
-    if(!v){
-      const batch=ringsOf(id);
-      if(!batch.some(e=>!wanted.has(e.id)))return;
-      v={batch,depth:0,path:pathBack(id)};
-      visits.set(id,v);
-    }
-    const old=v.depth;
-    if(old===4)return;
-    v.depth=Math.min(4,old+amount);
-    if(v.batch.some(e=>e.at<=v.depth&&e.at>old))recalculate(all.get(id),now);
-    else if(!old)graph.progress++;
-  };
   graph.next=(id,now=performance.now())=>{
-    const depth=visits.get(id)?.depth||0;
-    const next=ringsOf(id).find(e=>e.at>depth&&!wanted.has(e.id));
-    if(next)graph.expand(id,Math.ceil(next.at)-depth,now);
+    if(!wanted.has(id)||!nodes.has(id))return;
+    const batch=ringsOf(id);
+    const next=batch.find(e=>!wanted.has(e.id));
+    if(!next)return;
+    const path=visits.get(id)?.path||pathBack(id);
+    visits.set(id,{batch,depth:next.level,path});
+    recalculate(all.get(id),now);
+  };
+  graph.setGodparents=(on,now=performance.now())=>{
+    base.clear();
+    for(const id of direct)base.add(id);
+    if(on){
+      const pinned=directWithGodparents(data,direct,eligible);
+      // Place connecting relatives first, starting at the direct ancestor.
+      for(const path of pinned.paths.values())for(let i=path.length-1;i>=0;i--)base.add(path[i]);
+      for(const id of pinned.godparents)base.add(id);
+    }
+    recalculate(null,now);
   };
   graph.collapse=(id,now=performance.now())=>{
     if(id){visits.delete(id);searches.delete(id);}
@@ -429,37 +417,48 @@ export function localLayout(data,eligible,sets,options={}){
     }else if(!nodes.has(id))place(null,now);
     return all.get(id);
   };
-  // A privacy filter rebuilds eligibility. Recompute real paths through
-  // the filtered graph; never copy cached people or paths across the filter.
-  graph.restore=previous=>{
-    for(const id of previous.searches.keys())if(all.has(id)){
-      const path=net.pathTo(id,x=>seed.has(x));
-      searches.set(id,path);
+  // Store only the decisions and final geometry for this file. Validate
+  // owners on restore and recompute routes through the eligible graph.
+  graph.snapshot=()=>{
+    const positions=graph.busy()?null:rows.flatMap(row=>row.cards.map(n=>[n.id,n.cx,n.rest,n.y]));
+    return {
+      visits:[...visits].map(([id,v])=>[id,v.depth,v.path]),
+      searches:[...searches],positions
+    };
+  };
+  graph.restore=(saved,exact=false)=>{
+    if(!saved)return;
+    const validPath=(path,id)=>Array.isArray(path)&&path.at(-1)===id&&path.every(x=>all.has(x));
+    for(const [id,old] of saved.searches||[])if(all.has(id)){
+      searches.set(id,validPath(old,id)?old:net.pathTo(id,x=>direct.has(x)));
     }
-    for(const [id,v] of previous.visits)if(all.has(id)){
-      const path=net.pathTo(id,x=>seed.has(x)||searches.has(x));
-      if(path.length===1&&!seed.has(id)&&!searches.has(id))continue;
-      visits.set(id,{batch:ringsOf(id),depth:v.depth,path});
+    for(const [id,depth,old] of saved.visits||[])if(all.has(id)&&depth>0&&depth<=4){
+      const path=validPath(old,id)?old:net.pathTo(id,x=>direct.has(x)||searches.has(x));
+      if(path.length===1&&!direct.has(id)&&!searches.has(id)&&!base.has(id))continue;
+      visits.set(id,{batch:ringsOf(id),depth,path});
     }
     recalculate(null,performance.now());
     graph.finish();
-    if(previous.busy())return;
-    // Privacy may affect only an unrelated branch. Preserve the observed
-    // order and coordinates on rows whose membership has not changed.
+    if(!saved.positions)return;
+    const prior=new Map(saved.positions.map(([id,x,rest,y])=>[id,{x,rest,y}]));
+    const complete=exact&&prior.size===nodes.size&&[...nodes.keys()].every(id=>prior.has(id));
     for(const row of rows){
-      if(!row.cards.length)continue;
-      const prior=previous.rows[previous.all.get(row.cards[0].id)?.rank];
-      if(!prior||prior.cards.length!==row.cards.length||!prior.cards.every(n=>nodes.get(n.id)?.rank===row.cards[0].rank))continue;
-      row.cards=prior.cards.map(old=>{
-        const n=nodes.get(old.id);
-        n.cx=n.goal=old.cx;
-        n.x=n.cx-n.w/2;
-        if(!n.direct)n.rest=old.rest;
-        return n;
-      });
+      if(!row.cards.length||row.cards.some(n=>!prior.has(n.id)))continue;
+      const order=[...row.cards].sort((a,b)=>prior.get(a.id).x-prior.get(b.id).x);
+      if(order.some((n,i)=>{
+        const {x,rest,y}=prior.get(n.id),prev=order[i-1];
+        return ![x,rest,y].every(Number.isFinite)||(prev&&x-prior.get(prev.id).x<spacing(prev,n)-.001);
+      }))continue;
+      row.cards=order;
+      for(const n of row.cards){
+        const {x,rest,y}=prior.get(n.id);
+        n.cx=n.goal=x;n.x=x-n.w/2;
+        if(!n.direct)n.rest=rest;
+        if(complete)row.centre=y+n.h/2;
+      }
     }
     route();frame();
   };
+  if(showGodparents){graph.setGodparents(true);graph.finish();}
   return graph;
 }
-

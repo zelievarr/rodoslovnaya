@@ -1,5 +1,5 @@
-// Optional presentation layer. Layout, GEDCOM, zoom and persistence belong to the host.
-import {dateRu,dateSortKey,EVENT_LABELS,spouseLabel,compactKinship,directName,isGodparentRelation} from './genealogy.js?v=semantic-1';
+// Family atlas. Layout, camera and persistence belong to the host.
+import {dateRu,dateSortKey,EVENT_LABELS,spouseLabel,compactKinship,directName,isGodparentRelation} from './genealogy.js?v=atlas-1';
 import {associationLabel,associationKey} from './routing.js?v=large-tree-1';
 
 export function archivePlace(place=''){
@@ -379,15 +379,13 @@ function archiveBio(ctx){
     reader.scrollTop=offsets[name]||0;
     ctx.highlight(name==='path'?current:null,name==='path'?pathIndex:null);
   }
-  function draw(id,follow=false,back=null,bookmark=null){
+  function draw(id,follow=false,back=null){
     if(!follow)history=[];
     else if(!back&&current!==id)history.push({id:current,tab:activeTab,y:$('ar-reader')?.scrollTop||0,pathIndex});
     current=id;
-    if(bookmark)history=bookmark.history;
     const {data,relations,hidePrivate}=ctx.state();
     const p=data.people.get(id);
-    if(!p||privateHidden(id)){panel.replaceChildren();ui.classList.add('ar-private');return;}
-    ui.classList.remove('ar-private');
+    if(!p||privateHidden(id)){panel.replaceChildren();return;}
     const families=data.families.filter(f=>f.parents.includes(id)&&(!hidePrivate||!f.private));
     stepsList=ctx.paths(id);
     pathIndex=Math.min(back?.pathIndex||0,Math.max(0,stepsList.length-1));
@@ -414,20 +412,10 @@ function archiveBio(ctx){
         ${[chronicle(p,families),family(p,families),pathView()].map((html,i)=>`<div id="ar-${tabs[i][0]}" role="tabpanel" aria-labelledby="ar-tab-${tabs[i][0]}">${html}</div>`).join('')}
       </div>`;
     ui.scrollTop=0;
-    if(bookmark){
-      offsets=bookmark.offsets;
-      panel.querySelectorAll('details').forEach((el,i)=>{el.open=bookmark.sections[i]||false;});
-      panel.querySelector('.ar-heading').scrollTop=bookmark.header;
-    }
     select(activeTab,true);
   }
   function jump(id,back){
     if(ctx.state().data.people.has(id)&&!privateHidden(id)){
-      const {graph,semantic}=ctx.state();
-      if(graph.local&&!graph.has(id)){
-        semantic.controller.cancel();
-        graph.find(id);semantic.controller.redraw();
-      }
       navigation={back};
       ctx.showDetails(id);
       navigation=null;
@@ -465,61 +453,62 @@ function archiveBio(ctx){
   };
   const reset=()=>ctx.highlight(activeTab==='path'?current:null,activeTab==='path'?pathIndex:null);
   panel.onpointerout=e=>{if(e.target.closest('[data-kin],[data-path]'))reset();};
-  function bookmark(){
-    if(ui.hidden||!$('ar-reader'))return null;
-    const {focus,hidePrivate,data}=ctx.state();
-    return {id:current,focus,hidePrivate,data,tab:activeTab,pathIndex,history,
-      offsets:{...offsets,[activeTab]:$('ar-reader').scrollTop},
-      header:panel.querySelector('.ar-heading').scrollTop,
-      sections:[...panel.querySelectorAll('details')].map(el=>el.open)};
-  }
-  return {draw:(id,position)=>draw(id,!!navigation,navigation?.back||position,position),bookmark,reset};
+  return {draw:id=>draw(id,!!navigation,navigation?.back),reset};
 }
 
+// Use the recorded direction of the GEDCOM association. Display names
+// verbatim, including dates, aliases or historic spellings in brackets.
+export function connectionInfo(edge,families,people,hidden){
+  const {kind,owner,source,endPerson,caption,title}=edge;
+  const name=id=>people.get(id)?.name||'Имя не указано';
+  const person=id=>people.get(id);
+  const family=families.get(owner);
+  const privateLink=['Личная семейная связь'];
+  if(kind==='association'){
+    if(hidden(source)||hidden(endPerson))return ['Личная связь'];
+    const role=isGodparentRelation(caption)?
+      ({F:'Крестница',M:'Крестник'}[person(source)?.sex]||'Крестник / крестница'):'Связь с человеком';
+    return [caption,name(endPerson),role,name(source)];
+  }
+  if(!family)return [caption||title||'Семейная связь'];
+  const {parents,children}=family;
+  const child=kind==='child';
+  const ids=kind==='stem'?[endPerson]:kind==='pair'&&source?[source,endPerson]:parents;
+  if(ids.some(hidden)||(child&&hidden(endPerson)))return privateLink;
+  const names=ids.map(name).join(' · ');
+  const status=title==='Родство не подтверждено'?title:caption;
+  if(kind==='pair'){
+    const event=family.events.find(e=>e.tag==='MARR'||e.tag==='_MARR'||e.tag==='_PRS');
+    const label=event&&event.value!=='N'?(EVENT_LABELS[event.tag]||'Брак'):'';
+    return [label||caption||'Семейная связь',names];
+  }
+  const parent=ids.length===1?({M:'Отец',F:'Мать'}[person(ids[0])?.sex]||'Родитель'):'Родители';
+  const label=status&&!['Семья','Личная связь'].includes(status)?status+' · '+parent:parent;
+  const target=child?endPerson:children.length===1?children[0]:null;
+  if(!target||hidden(target))return [label,names];
+  return [label,names,{M:'Сын',F:'Дочь'}[person(target)?.sex]||'Ребёнок',name(target)];
+}
 
-export function archiveDesign(ctx){
+export function archiveUI(ctx){
   const {$,esc,state,privateHidden,shownName,shownLifespan}=ctx;
-  const scene=$('scene'),port=$('viewport'),details=$('details'),toggle=$('design-toggle');
-  const icon=folioIcon;
-  const q=selector=>document.querySelector(selector);
-  let enabled=false,layer,cache=new Map(),routeCache=new Map(),markedCache=new Map();
-  let active=null,knownGraph=null,selected=null,menu=null,hover=null,previousSize,oldSidebarScroll=0,classicScroll=0;
-  let panActive=false;
+  const scene=$('scene'),port=$('viewport'),details=$('details'),hint=$('ar-tooltip');
+  const icon=folioIcon,q=selector=>document.querySelector(selector);
+  const cache=new WeakMap(),routeCache=new Map(),markedCache=new Map(),families=new Map();
+  let active=null,knownGraph=null,selected=null,menu=null,hover=null,layer,panActive=false;
   const measurement=document.createElement('canvas').getContext('2d');
-  const ns='http://www.w3.org/2000/svg';
-  const movers=[],originals=new Map();
-  const measurePort=()=>({width:port.clientWidth,height:port.clientHeight});
-  let readingPosition=null;
-  function move(el,parent){
-    const mark=document.createComment('archive');
-    el.before(mark);movers.push({el,mark});parent.append(el);
+  for(const name of ['file','view','legend']){
+    const button=$('ar-'+name+'-button');
+    button.insertAdjacentHTML('afterbegin',icon(name));
+    button.insertAdjacentHTML('beforeend',icon(name==='legend'?'up':'down',14));
   }
-  function swap(el,html){
-    originals.set(el,el.innerHTML);
-    el.innerHTML=html;
+  $('ar-file-name').insertAdjacentHTML('afterbegin',icon('tree',20));
+  q('.brand-mark').innerHTML=folioMark;
+  q('.search-wrap span').innerHTML=icon('search',19);
+  $('upload').insertAdjacentHTML('afterbegin',icon('upload'));
+  $('export').insertAdjacentHTML('afterbegin',icon('download'));
+  for(const [id,key] of [['zoom-in','plus'],['zoom-out','minus'],['fit','fit'],['center','center'],['close-details','close']]){
+    $(id).innerHTML=icon(key,id==='close-details'?20:18);
   }
-  function block(parent,html){
-    parent.insertAdjacentHTML('beforeend',html);
-    return parent.lastElementChild;
-  }
-  function menuButton(id,text,shape,bottom=false){
-    return `<button class="ar-button" id="ar-${id}-button" aria-label="${text}" aria-expanded="false" aria-controls="ar-${id}">${icon(shape)}<span>${text}</span>${icon(bottom?'up':'down',14)}</button><div class="ar-popup" id="ar-${id}" hidden></div>`;
-  }
-  const header=block(q('.topbar'),`<div id="ar-header" hidden>
-    <div id="ar-file-name">${icon('tree',20)}<span></span></div>
-    <div id="ar-lookup"></div>
-    <div class="ar-actions">
-      <div class="ar-menu">${menuButton('view','Вид','view')}</div>
-      <div class="ar-menu">${menuButton('file','Файл','file')}</div>
-    </div>
-  </div>`);
-  const dock=block(q('.workspace'),`<div id="ar-dock" hidden>
-    <div class="ar-menu">${menuButton('legend','Обозначения','legend',true)}</div>
-    <div id="ar-stats"></div>
-  </div>`);
-  const panel=block(details,'<div id="ar-page" hidden></div>');
-  const hint=block(document.body,'<div id="ar-tooltip" role="tooltip" hidden></div>');
-  const shade=block(details,'<div id="ar-footer" hidden></div>');
   const bio=archiveBio(ctx);
   function closeMenu(){
     if(!menu)return;
@@ -569,71 +558,24 @@ export function archiveDesign(ctx){
   $('ar-lookup').addEventListener('keydown',searchKey);
   $('ar-lookup').addEventListener('focusin',e=>{closeMenu();if(e.target===$('search')&&e.target.value.trim())$('search').oninput();});
   $('ar-lookup').addEventListener('click',e=>{if(e.target===$('search')&&e.target.value.trim())$('search').oninput();});
-  function mount(){
-    oldSidebarScroll=q('.sidebar').scrollTop;
-    classicScroll=details.scrollTop;
-    header.hidden=dock.hidden=panel.hidden=shade.hidden=false;
-    move(q('.search-wrap'),$('ar-lookup'));move($('search-results'),$('ar-lookup'));
-    move(q('.filter-box'),$('ar-view'));
-    move(q('.source-box'),$('ar-file'));move($('upload'),$('ar-file'));move($('export'),$('ar-file'));
-    move(q('.legend'),$('ar-legend'));
-    move($('focus-person'),$('ar-header'));$('ar-header').insertBefore($('focus-person'),q('.ar-actions'));
-    move($('visible-count'),$('ar-stats'));move(q('.stats'),$('ar-stats'));
-    move($('family-actions'),shade);move($('select-person'),shade);
-    swap(q('.brand-mark'),folioMark);
-    swap(q('.search-wrap span'),icon('search',19));
-    swap($('upload'),icon('upload')+'Загрузить GEDCOM');
-    swap($('export'),icon('download')+'Сохранить древо в SVG');
-    for(const [id,key] of [['zoom-in','plus'],['zoom-out','minus'],['fit','fit'],['center','center'],['close-details','close']]){
-      swap($(id),icon(key,id==='close-details'?20:18));
-    }
-    $('focus-person').title='Сведения о главном человеке';
-    $('focus-person').setAttribute('aria-label','Сведения о главном человеке');
-    document.addEventListener('pointerdown',outside,true);
-    document.addEventListener('keydown',escapeMenu,true);
-    document.addEventListener('focusin',outside,true);
-  }
-  function unmount(){
-    closeMenu();
-    document.removeEventListener('pointerdown',outside,true);
-    document.removeEventListener('keydown',escapeMenu,true);
-    document.removeEventListener('focusin',outside,true);
-    for(const {el,mark} of movers)mark.replaceWith(el);
-    movers.length=0;
-    for(const [el,html] of originals)el.innerHTML=html;
-    originals.clear();
-    header.hidden=dock.hidden=panel.hidden=shade.hidden=hint.hidden=true;
-    panel.replaceChildren();
-    $('focus-person').removeAttribute('title');
-    $('focus-person').removeAttribute('aria-label');
-    details.classList.remove('ar-left','ar-private');
-    q('.sidebar').scrollTop=oldSidebarScroll;
-    details.scrollTop=classicScroll;
-    clearHighlight();scene.removeAttribute('data-zoom');
-    scene.removeAttribute('data-side-zoom');
-    scene.style.removeProperty('--ar-weight');
-    scene.style.removeProperty('--ar-thread');
-    scene.style.removeProperty('--ar-bold');
-    scene.style.removeProperty('--ar-dash');
-    scene.style.removeProperty('--ar-gap');
-    document.body.classList.remove('ar-reading','ar-left');
-    port.style.removeProperty('--ar-k');
-  }
+  document.addEventListener('pointerdown',outside,true);
+  document.addEventListener('keydown',escapeMenu,true);
+  document.addEventListener('focusin',outside,true);
 
   function index(){
     const {graph,data,hidePrivate,filename}=state();
     knownGraph=graph;
     layer=new Map();
+    families.clear();
+    for(const f of data.families){families.set(f.id,f);families.set('family:'+f.id,f);}
     for(const f of data.families)for(const id of f.parents){
       if(hidePrivate&&f.private)continue;
       if(!layer.has(id))layer.set(id,[]);
       layer.get(id).push(f);
     }
-    cache.clear();routeCache.clear();markedCache.clear();
-    if(enabled){
-      q('#ar-file-name span').textContent=filename;
-      $('ar-file-name').title=filename;
-    }
+    routeCache.clear();markedCache.clear();
+    q('#ar-file-name span').textContent=filename;
+    $('ar-file-name').title=filename;
   }
   ctx.marked=id=>{
     if(!markedCache.has(id)){
@@ -665,29 +607,6 @@ export function archiveDesign(ctx){
     if(!cache.has(n))cache.set(n,archiveCard(n,ctx,measurement));
     return cache.get(n).replace(/transform="translate\([^"]*\)"/,`transform="translate(${n.x} ${n.y})"`);
   }
-  function repaintCards(){
-    const {graph}=state();
-    for(const root of scene.querySelectorAll('.person-card')){
-      const n=graph.nodes.get(root.dataset.id);
-      if(!n)continue;
-      const tmp=document.createElementNS(ns,'g');
-      tmp.innerHTML=enabled?card(n):ctx.classicCard(n);
-      const content=tmp.firstElementChild;
-      if(graph.local&&!enabled)content.querySelector(':scope > title')?.remove();
-      const badges=[...root.querySelectorAll(':scope > .person-badge')];
-      root.setAttribute('class',content.getAttribute('class'));
-      root.setAttribute('aria-label',content.getAttribute('aria-label'));
-      root.replaceChildren(...content.childNodes,...badges);
-    }
-  }
-  // Existing routes are annotated with their own real family/association
-  // and child. This avoids illuminating every sibling of a person in a path.
-  function trackEdges(records){
-    scene.querySelectorAll('.relationship-line').forEach((el,i)=>{
-      const {owner,endPerson}=records[i];
-      el._connection={owner,endPerson};
-    });
-  }
   function clearHighlight(){
     active=null;
     scene.classList.remove('ar-tracing');
@@ -701,12 +620,11 @@ export function archiveDesign(ctx){
     el.classList.toggle('ar-trace',!!on);
   }
   function highlight(id,number=null){
-    if(!enabled)return;
     if(!id){if(active)clearHighlight();return;}
     if(active?.id===id&&active.number===number)return;
     const {data,focus}=state();
     const routes=ctx.paths(id);
-    if(!routes.length||id===focus){clearHighlight();return;}
+    if(!routes.length||id===focus){if(active)clearHighlight();return;}
     const ids=new Set([focus]),edges=new Map();
     const connect=(owner,a,b)=>{
       if(!edges.has(owner))edges.set(owner,new Set());
@@ -740,15 +658,14 @@ export function archiveDesign(ctx){
   }
   ctx.highlight=highlight;
   function paintSelection(){
-    const open=enabled&&!details.hidden;
+    const open=!details.hidden;
     const {opened}=state();
     selected=open?opened:null;
     document.body.classList.toggle('ar-reading',open);
     for(const el of scene.querySelectorAll('.person-card'))el.classList.toggle('ar-open',el.dataset.id===selected);
-    if(!open){clearHighlight();if(panActive){panActive=false;ctx.cancelPan();}}
+    if(!open){if(active)clearHighlight();if(panActive){panActive=false;ctx.cancelPan();}}
   }
   const observer=new MutationObserver(records=>{
-    if(!enabled)return;
     for(const r of records){
       if(r.target===details){paintSelection();continue;}
       for(const el of r.addedNodes)if(el.nodeType===1){
@@ -763,11 +680,26 @@ export function archiveDesign(ctx){
     observer.observe(scene,{childList:true,subtree:true});
   }
   function resetHover(){
+    if(hover?.edge)hover.el.classList.remove('ar-hover');
     hover=null;hint.hidden=true;
+    hint.replaceChildren();
     if(active){if(details.hidden)clearHighlight();else bio.reset();}
   }
   function preview(e,target){
-    if(!enabled||e.pointerType==='touch'||e.buttons)return;
+    if(e.pointerType==='touch'||e.buttons)return;
+    const edge=target.closest('.relationship-line');
+    if(edge){
+      if(hover?.el!==edge){
+        resetHover();
+        const lines=connectionInfo(edge._connection,families,state().data.people,privateHidden);
+        hint.innerHTML=lines.map((text,i)=>i%2?`<div class="ar-edge-name">${esc(text)}</div>`:`<small>${esc(text)}</small>`).join('');
+        edge.classList.add('ar-hover');
+        hint.hidden=false;
+        hover={el:edge,edge:true,w:hint.offsetWidth,h:hint.offsetHeight,area:canvasArea(),origin:port.getBoundingClientRect()};
+      }
+      return positionHint(e);
+    }
+    if(hover?.edge)resetHover();
     const el=target?.closest('.person-card');
     if(!el)return resetHover();
     const id=el.dataset.id,{graph,data,camera,relations}=state(),n=graph.nodes.get(id);
@@ -794,6 +726,9 @@ export function archiveDesign(ctx){
         hover.area=canvasArea();hover.origin=port.getBoundingClientRect();
       }
     }
+    positionHint(e);
+  }
+  function positionHint(e){
     if(!hint.hidden){
       const {area,origin,w,h}=hover;
       const x=origin.left+area.x,y=origin.top;
@@ -806,11 +741,10 @@ export function archiveDesign(ctx){
         h+18<area.height?y+area.height-9:innerHeight-9)+'px';
     }
   }
-  port.addEventListener('pointermove',e=>{if(enabled)preview(e,e.target);});
-  port.addEventListener('pointerleave',()=>{if(enabled)resetHover();});
-  port.addEventListener('pointerdown',()=>{if(enabled){resetHover();panActive=false;}});
+  port.addEventListener('pointermove',e=>{preview(e,e.target);});
+  port.addEventListener('pointerleave',()=>{resetHover();});
+  port.addEventListener('pointerdown',()=>{resetHover();panActive=false;});
   port.addEventListener('wheel',()=>{
-    if(!enabled)return;
     if(panActive){panActive=false;ctx.cancelPan();}
     if(hover)resetHover();
   },{passive:true});
@@ -836,7 +770,7 @@ export function archiveDesign(ctx){
   function canvasArea(){
     const portRect=port.getBoundingClientRect();
     let x=0,width=portRect.width,height=portRect.height;
-    if(enabled&&!details.hidden){
+    if(!details.hidden){
       const pane=details.getBoundingClientRect();
       if(pane.width>=portRect.width-1)height=pane.top-portRect.top;
       else if(details.classList.contains('ar-left')){
@@ -866,72 +800,21 @@ export function archiveDesign(ctx){
     const dx=offset(x,w,l,right),dy=offset(y,h,top,bottom);
     if(Math.abs(dx)+Math.abs(dy)>.5){panActive=true;ctx.pan(dx,dy,()=>{panActive=false;});}
   }
-  function open(id,pan=true,position=null){
+  function open(id,pan=true){
     resetHover();closeMenu();closeResults();
-    bio.draw(id,position);paintSelection();keepVisible(id,pan);
+    bio.draw(id);paintSelection();keepVisible(id,pan);
   }
   function refresh(){
-    if(!enabled){readingPosition=null;return;}
     if(knownGraph!==state().graph)index();
     resetHover();clearHighlight();
     if(!details.hidden&&state().opened)open(state().opened,false);
     else paintSelection();
   }
-  function toggleDesign(){
-    const before=measurePort(),{opened}=state();
-    ctx.clearHint();
-    if(panActive){panActive=false;ctx.cancelPan();}
-    if(enabled)resetHover();
-    enabled=!enabled;
-    toggle.setAttribute('aria-checked',String(enabled));
-    if(enabled){
-      previousSize=before;
-      mount();document.body.classList.add('archive-design');
-      index();
-    }else{
-      readingPosition=bio.bookmark();
-      observer.disconnect();
-      document.body.classList.remove('archive-design');
-      unmount();
-    }
-    repaintCards();
-    const after=measurePort();
-    ctx.resize(before,after);
-    if(enabled){
-      listen();
-      const same=readingPosition&&readingPosition.id===opened&&readingPosition.data===state().data&&
-        readingPosition.focus===state().focus&&readingPosition.hidePrivate===state().hidePrivate;
-      if(!details.hidden&&opened)open(opened,false,same?readingPosition:null);
-      else paintSelection();
-      readingPosition=null;
-    }else{
-      knownGraph=null;selected=null;layer=null;
-      cache.clear();routeCache.clear();markedCache.clear();
-    }
-  }
-  toggle.onclick=toggleDesign;
-  return {
-    get enabled(){return enabled;},
-    open,card,trackEdges,refresh,zoom,canvasArea,
-    reframe(dx,dy){
+  listen();
+  return {open,card,refresh,zoom,canvasArea,resetHover,
+    reframe(){
       resetHover();
-      previousSize.width+=dx;previousSize.height+=dy;
       if(!details.hidden&&selected)keepVisible(selected,true);
-    },
-    savedCamera(camera){
-      if(!enabled)return camera;
-      const size=measurePort();
-      return {...camera,x:camera.x+(previousSize.width-size.width)/2,y:camera.y+(previousSize.height-size.height)/2};
-    },
-    exportScene(getMarkup){
-      if(!enabled)return getMarkup();
-      // The exported SVG has its own style and always includes the full text.
-      const copy=document.createElementNS(ns,'g');
-      copy.innerHTML=getMarkup();
-      for(const el of copy.querySelectorAll('.ar-outline,.person-badge'))el.remove();
-      for(const el of copy.querySelectorAll('.ar-open,.ar-trace'))el.classList.remove('ar-open','ar-trace');
-      return copy.innerHTML;
     }
   };
 }
-

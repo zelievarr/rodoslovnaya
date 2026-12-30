@@ -1,23 +1,52 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#243e37"><meta name="description" content="Исследуйте семейную историю: загрузите GEDCOM, выберите человека и откройте все поколения вашего рода."><title>Родословная · Семейный атлас</title><link rel="icon" type="image/svg+xml" href="favicon.svg"><link rel="stylesheet" href="style.css?v=families-1"><link rel="stylesheet" href="archive.css?v=folio-1"></head>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#243e37"><meta name="description" content="Исследуйте семейную историю: загрузите GEDCOM, выберите человека и откройте все поколения вашего рода."><title>Родословная · Семейный атлас</title><link rel="icon" type="image/svg+xml" href="favicon.svg"><link rel="stylesheet" href="style.css?v=atlas-1"><link rel="stylesheet" href="archive.css?v=atlas-1"></head>
 <body>
-<header class="topbar"><a class="brand" href="./" aria-label="Родословная — главная"><span class="brand-mark">Р</span><span>Родословная</span></a><div class="top-actions"><button class="button primary" id="upload">↑ <span>Загрузить GEDCOM</span></button><input type="file" id="file" hidden></div></header>
-<main><aside class="sidebar">
-<div class="source-box"><span class="file-icon">GED</span><div><strong id="filename">Пример семейного древа</strong><small id="source-description">Вымышленные данные</small></div></div>
-<label class="field-label" for="search">Найти человека на древе</label><div class="search-wrap"><span>⌕</span><input id="search" autocomplete="off" placeholder="Найти по имени или фамилии" aria-controls="search-results"></div><div id="search-results" class="search-results" hidden></div>
-<button id="focus-person" class="focus-person"></button>
-<div class="filter-box"><div id="direct-option" class="filter-option"><div><strong>Только прямая линия</strong><small>Предки и потомки выбранного человека</small></div><button id="direct-toggle" class="switch" role="switch" aria-checked="false" aria-label="Только прямые предки и потомки"><span></span></button></div><div id="godparents-option" class="filter-option filter-suboption inactive"><div><strong>Показывать восприемников</strong><small>С родственными ветвями до прямой линии</small></div><button id="godparents-toggle" class="switch" role="switch" aria-checked="false" aria-label="Показывать восприемников прямых родственников" disabled><span></span></button></div><div class="filter-option"><div><strong>Скрывать личное</strong><small>Не показывать записи с PRIV</small></div><button id="privacy-toggle" class="switch" role="switch" aria-checked="false" aria-label="Скрывать личную информацию"><span></span></button></div><div class="filter-option"><div><strong>Ветки вверх</strong><small>Продолжать ветви над их потомками</small></div><button id="branches-toggle" class="switch" role="switch" aria-checked="false" aria-label="Направлять ветки вверх"><span></span></button></div>
-<div class="filter-option"><strong>Тестовый режим</strong><button id="test-toggle" class="switch" role="switch" aria-checked="false" aria-label="Тестовый режим"><span></span></button></div>
-<div class="filter-option"><strong>Тестовый режим 2</strong><button id="local-toggle" class="switch" role="switch" aria-checked="false" aria-label="Тестовый режим 2"><span></span></button></div>
-<div class="filter-option"><strong>Тестовый редизайн</strong><button id="design-toggle" class="switch" role="switch" aria-checked="false" aria-label="Тестовый редизайн"><span></span></button></div>
-<button id="collapse-all" class="button" hidden>Свернуть раскрытые ветви</button></div>
-<div class="stats"><div><strong id="count-all">—</strong><span>всего людей</span></div><div><strong id="count-direct">—</strong><span>в прямой линии</span></div></div>
-<div class="legend"><span><i class="key focus"></i>Выбранный человек</span><span><i class="key direct"></i>Прямые предки и потомки</span><span><i class="key other"></i>Остальные люди</span><span><i class="key noteworthy"></i>Заслуживает внимания</span><span class="line-key">— Родители, дети и супруги</span><span class="line-key" style="color:#a76552">┄ Родство не подтверждено</span><span class="line-key" style="color:#9b7147">┄ Восприемник / восприемница</span><span class="line-key">··· Приёмная или спорная связь</span><span class="line-key">⌒ Пересечение без соединения</span></div>
-<div class="sidebar-bottom"><button id="export" class="button export">↓ Сохранить древо в SVG</button></div></aside>
-<section class="workspace" aria-label="Полотно семейного древа"><span class="visible-count" id="visible-count"></span>
-<div id="person-hint" role="tooltip" hidden></div><div id="viewport" tabindex="0" aria-label="Перемещение по древу и масштабирование"><svg id="tree" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Генеалогическое древо"><g id="scene"></g></svg></div>
+<header class="topbar"><a class="brand" href="./" aria-label="Родословная — главная"><span class="brand-mark">Р</span><span>Родословная</span></a>
+<div id="ar-header">
+  <div id="ar-file-name"><span></span></div>
+  <div id="ar-lookup"><div class="search-wrap"><span>⌕</span><input id="search" aria-label="Найти по имени или фамилии" autocomplete="off" placeholder="Найти по имени или фамилии" aria-controls="search-results"></div><div id="search-results" class="search-results" hidden></div></div>
+  <button id="focus-person" class="focus-person" title="Сведения о главном человеке" aria-label="Сведения о главном человеке"></button>
+  <div class="ar-actions">
+  <div class="ar-menu">
+    <button class="ar-button" id="ar-view-button" aria-label="Вид" aria-expanded="false" aria-controls="ar-view"><span>Вид</span></button>
+    <div class="ar-popup" id="ar-view" hidden><div class="filter-box">
+    <div class="tree-modes" role="radiogroup" aria-label="Режим древа">
+      <label><input type="radio" name="mode" value="full"><span>Полное древо</span></label>
+      <label><input type="radio" name="mode" value="interactive" checked><span>Интерактивное древо</span></label>
+    </div>
+    <div class="filter-option" id="godparents-option"><strong>Показывать восприемников</strong><button id="godparents-toggle" class="switch" role="switch" aria-checked="false" aria-label="Показывать восприемников"><span></span></button></div>
+    <div class="filter-option"><strong>Скрывать личное</strong><button id="privacy-toggle" class="switch" role="switch" aria-checked="false" aria-label="Скрывать личное"><span></span></button></div>
+    <button id="collapse-all" class="button" disabled>Свернуть раскрытые ветви</button>
+  </div></div>
+  </div>
+  <div class="ar-menu">
+    <button class="ar-button" id="ar-file-button" aria-label="Файл" aria-expanded="false" aria-controls="ar-file"><span>Файл</span></button>
+    <div class="ar-popup" id="ar-file" hidden><div class="source-box"><div><strong id="filename">Пример семейного древа</strong><small id="source-description">Вымышленные данные</small></div></div>
+<button class="button primary" id="upload">Загрузить GEDCOM</button>
+  <input type="file" id="file" hidden>
+  <button id="export" class="button export">Сохранить древо в SVG</button></div>
+  </div>
+  </div>
+</div>
+</header>
+<main>
+<section class="workspace" aria-label="Полотно семейного древа">
+<div id="viewport" tabindex="0" aria-label="Перемещение по древу и масштабирование"><svg id="tree" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Генеалогическое древо"><g id="scene"></g></svg></div>
 <div class="zoom-controls"><button id="zoom-out" aria-label="Уменьшить">−</button><span id="zoom-value">100%</span><button id="zoom-in" aria-label="Увеличить">+</button><span class="control-divider"></span><button id="fit" title="Показать всё древо" aria-label="Показать всё древо">⛶</button><button id="center" title="К выбранному человеку" aria-label="К выбранному человеку">⌖</button></div>
-<div id="drop-overlay" hidden><strong>Отпустите GEDCOM здесь</strong></div></section>
-<aside id="details" class="details" hidden aria-label="Сведения о человеке"><button id="close-details" class="close" aria-label="Закрыть сведения">×</button><div id="family-actions" hidden><button class="button" id="more-family">Раскрыть следующий круг</button><button class="button" id="less-family">Свернуть окружение</button></div><div id="details-content"></div><button id="select-person" class="button primary">Выбрать главным человеком</button></aside></main>
+<div id="drop-overlay" hidden><strong>Отпустите GEDCOM здесь</strong></div>
+<div id="ar-dock">
+  <div class="ar-menu">
+    <button class="ar-button" id="ar-legend-button" aria-label="Обозначения" aria-expanded="false" aria-controls="ar-legend"><span>Обозначения</span></button>
+    <div class="ar-popup" id="ar-legend" hidden><div class="legend"><span><i class="key focus"></i>Выбранный человек</span><span><i class="key direct"></i>Прямые предки и потомки</span><span><i class="key other"></i>Остальные люди</span><span><i class="key noteworthy"></i>Заслуживает внимания</span><span class="line-key">— Родители, дети и супруги</span><span class="line-key" style="color:#a76552">┄ Родство не подтверждено</span><span class="line-key" style="color:#9b7147">┄ Восприемник / восприемница</span><span class="line-key">··· Приёмная или спорная связь</span><span class="line-key">⌒ Пересечение без соединения</span></div></div>
+  </div>
+  <div id="ar-stats"><span class="visible-count" id="visible-count"></span><div class="stats"><div><strong id="count-direct">—</strong><span>в прямой линии</span></div></div></div>
+</div>
+</section>
+<aside id="details" class="details" hidden aria-label="Сведения о человеке"><button id="close-details" class="close" aria-label="Закрыть сведения">×</button>
+<div id="ar-page"></div>
+<div id="ar-footer"><div id="family-actions" hidden><button class="button" id="more-family">Раскрыть следующий круг</button><button class="button" id="less-family">Свернуть окружение</button></div><button id="select-person" class="button primary">Выбрать главным человеком</button></div>
+</aside>
+</main>
+<div id="ar-tooltip" role="tooltip" hidden></div>
 <div id="toast" role="status" hidden></div><dialog id="import-dialog"><h2>Не удалось открыть файл</h2><p id="import-error"></p><button id="dismiss-error" class="button primary">Понятно</button></dialog>
-<script type="module" src="app.js?v=folio-1"></script></body></html>
+<script type="module" src="app.js?v=atlas-1"></script></body></html>

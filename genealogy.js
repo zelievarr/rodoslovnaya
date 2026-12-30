@@ -2,7 +2,7 @@ const first=(n,t)=>n?.children.find(c=>c.tag===t);
 const all=(n,t)=>n?.children.filter(c=>c.tag===t)||[];
 const value=(n,t)=>first(n,t)?.value||'';
 const privateFlag=n=>!!first(n,'PRIV')||/privacy|private|confidential/i.test(value(n,'RESN'));
-export function parseGedcom(text){
+export function parseGedcom(text,{hidePrivate=false}={}){
  const roots=[],stack=[],warnings=[];let malformed=0;
  for(const line of text.replace(/^\uFEFF/,'').split(/\r\n|\n|\r/)){
   if(!line.trim())continue;
@@ -11,6 +11,26 @@ export function parseGedcom(text){
   if(n.tag==='CONT'||n.tag==='CONC'){const p=stack[level-1];if(p)p.value+=(n.tag==='CONT'?'\n':'')+n.value;continue;}
   if(level===0)roots.push(n);else if(stack[level-1])stack[level-1].children.push(n);else warnings.push('Пропущена запись с неверным уровнем вложенности.');
   stack[level]=n;stack.length=level+1;
+ }
+ // Filter the in-memory parse before resolving references. Hidden notes,
+ // sources, associations and events must not reappear through another record.
+ // Keep only structural links for a private person joining public generations.
+ if(hidePrivate){
+  const restricted=new Set(roots.filter(r=>r.id&&privateFlag(r)).map(r=>r.id));
+  const redact=node=>{
+   node.children=node.children.filter(c=>!privateFlag(c)&&
+    (!restricted.has(c.value)||['HUSB','WIFE','CHIL'].includes(c.tag))).map(redact);
+   return node;
+  };
+  for(let i=roots.length-1;i>=0;i--){
+   const root=roots[i];
+   if(privateFlag(root)){
+    if(root.tag!=='INDI'){roots.splice(i,1);continue;}
+    root.value='';
+    root.children=root.children.filter(c=>['PRIV','RESN','FAMC','FAMS'].includes(c.tag));
+   }
+   redact(root);
+  }
  }
  const records=new Map(roots.filter(r=>r.id).map(r=>[r.id,r]));
  const labelDefinitions=new Map(roots.filter(r=>r.tag==='LABL'&&r.id).map(r=>[r.id,{id:r.id,title:value(r,'TITL')||r.value||r.id,color:value(r,'COLR')}]));
@@ -108,15 +128,15 @@ export const isGodparentRelation=relation=>/godfather|godmother|godparent|вос
 // Add the godparents of people in the direct line. When a godparent is also a
 // blood relative, include the shortest parent/child chain back to the already
 // visible direct line so the card remains attached to its genealogical branch.
-export function directWithGodparents(data,direct){
+export function directWithGodparents(data,direct,eligible=data.people){
  const visible=new Set(direct),godparents=new Set(),paths=new Map(),anchors=new Map();
- for(const id of direct)for(const association of data.people.get(id)?.associations||[])if(isGodparentRelation(association.relation)&&data.people.has(association.id)){godparents.add(association.id);visible.add(association.id);if(!anchors.has(association.id))anchors.set(association.id,new Set());anchors.get(association.id).add(id);}
+ for(const id of direct)for(const association of data.people.get(id)?.associations||[])if(isGodparentRelation(association.relation)&&eligible.has(association.id)&&data.people.has(association.id)){godparents.add(association.id);visible.add(association.id);if(!anchors.has(association.id))anchors.set(association.id,new Set());anchors.get(association.id).add(id);}
  for(const start of godparents){
   if(direct.has(start)){paths.set(start,[start]);continue;}
   const queue=[start],previous=new Map([[start,null]]);let destination;
   for(let i=0;i<queue.length&&!destination;i++){
    const id=queue[i],person=data.people.get(id),neighbors=[...(person?.parents||[]).map(link=>link.parent),...(person?.children||[]).map(link=>link.child)];
-   for(const next of neighbors)if(!previous.has(next)){previous.set(next,id);if(direct.has(next)){destination=next;break;}queue.push(next);}
+   for(const next of neighbors)if(eligible.has(next)&&!previous.has(next)){previous.set(next,id);if(direct.has(next)){destination=next;break;}queue.push(next);}
   }
   if(!destination)continue;
   const path=[];for(let id=destination;id;id=previous.get(id))path.push(id);path.reverse();paths.set(start,path);for(const id of path)visible.add(id);
@@ -225,7 +245,6 @@ export function generationMap(data,sets){
 }
 // Each identity is laid out once; spouse groups and all disconnected components survive.
 export function layout(data,visible,sets,options={}){
- const verticalBranches=typeof options==='boolean'?options:!!options.verticalBranches;
  const ids=[...visible],generation=generationMap(data,sets);
  const minGeneration=Math.min(...ids.map(id=>generation.get(id))),parent=new Map(ids.map(id=>[id,id]));
  const find=id=>{let root=id;while(parent.get(root)!==root)root=parent.get(root);while(parent.get(id)!==id){const next=parent.get(id);parent.set(id,root);id=next;}return root;};
@@ -302,7 +321,7 @@ export function layout(data,visible,sets,options={}){
  const towardFocusGroups=new Map(),towardFocusPeople=new Map();for(const group of groups.values()){const foundGroups=new Set(),foundPeople=new Set();for(const link of relationEdges){const pg=groupOf.get(link.parent),cg=groupOf.get(link.child);if(group.rank<focusRank&&pg===group.id&&groups.get(cg)?.rank>group.rank){foundGroups.add(cg);foundPeople.add(link.child);}if(group.rank>focusRank&&cg===group.id&&groups.get(pg)?.rank<group.rank){foundGroups.add(pg);foundPeople.add(link.parent);}}towardFocusGroups.set(group.id,foundGroups);towardFocusPeople.set(group.id,foundPeople);}
  const share=(a,b)=>a?.size&&b?.size&&[...a].some(id=>b.has(id));
  const branchSpacing=(sameBranch,differentBranch,relatedBranch=(sameBranch+differentBranch)/2)=>(left,right)=>share(towardFocusPeople.get(left.id),towardFocusPeople.get(right.id))?sameBranch:share(towardFocusGroups.get(left.id),towardFocusGroups.get(right.id))?relatedBranch:differentBranch;
- if(verticalBranches){
+ {
   // Lay the tree out from the selected person's generation towards the outer
   // generations. A branch is positioned from the already placed relative one
   // step nearer to the focus. This makes ancestors continue upward above their
@@ -389,20 +408,6 @@ export function layout(data,visible,sets,options={}){
    const directFamilies=data.families.map(f=>{const children=f.children.filter(id=>visible.has(id)&&sets.direct.has(id)),parents=f.parents.filter(id=>visible.has(id)&&sets.direct.has(id));return {children,parents,depth:Math.max(-Infinity,...children.map(id=>groups.get(groupOf.get(id)).rank))};}).filter(f=>f.parents.length&&f.children.length&&Number.isFinite(f.depth)).sort((a,b)=>b.depth-a.depth);
    for(const family of directFamilies){const children=family.children.filter(child=>family.parents.some(parent=>generation.get(child)===generation.get(parent)+1)),parents=family.parents.filter(parent=>children.some(child=>generation.get(child)===generation.get(parent)+1));if(!children.length||!parents.length)continue;const moving=new Set();for(const parent of parents)for(const id of ancestryFrom(groupOf.get(parent)))moving.add(id);if(children.some(id=>moving.has(groupOf.get(id))))continue;const centre=id=>positions.get(groupOf.get(id))+(groups.get(groupOf.get(id)).offsets.get(id)||0),parentMidpoint=parents.reduce((sum,id)=>sum+centre(id),0)/parents.length,childMidpoint=children.reduce((sum,id)=>sum+centre(id),0)/children.length,delta=childMidpoint-parentMidpoint;if(Math.abs(delta)<.01||!canShift(moving,delta))continue;shiftGroups(moving,delta);}
   }
- }else for(let sweep=0;sweep<36;sweep++){
-  const order=sweep%2?[...keys].reverse():keys;
-  for(const rank of order){const row=rows.get(rank),desired=[],weights=[];
-   for(const g of row){let sum=(positions.get(g.id)||0)*.18,weight=.18;
-    for(const l of relationEdges){const ownParent=groupOf.get(l.parent)===g.id,ownChild=groupOf.get(l.child)===g.id;if(!ownParent&&!ownChild)continue;
-     const otherId=ownParent?groupOf.get(l.child):groupOf.get(l.parent),other=groups.get(otherId),otherPerson=ownParent?l.child:l.parent,ownPerson=ownParent?l.parent:l.child;
-     const target=positions.get(otherId)+(other.offsets.get(otherPerson)||0)-(g.offsets.get(ownPerson)||0),edgeWeight=sets.direct.has(l.parent)&&sets.direct.has(l.child)?6:1.5;
-     sum+=target*edgeWeight;weight+=edgeWeight;
-    }
-    if(g.id===focusGroup){sum+=-(g.offsets.get(focusId)||0)*80;weight+=80;}
-    desired.push(sum/weight);weights.push(weight);
-   }
-   packRow(row,desired,weights,branchSpacing(60,90,75));
-  }
  }
  // A one-parent/one-child chain is a rigid vertical component. Moving the
  // whole component during collision removal preserves every exact axis in all
@@ -417,7 +422,7 @@ export function layout(data,visible,sets,options={}){
  // With several visible children one card cannot be above every child, so the
  // sole parent is centred over the children's midpoint.
  for(const family of shownFamilies)if(family.shownParents.length===1&&family.shownChildren.length>1){const parent=family.shownParents[0],target=family.shownChildren.reduce((sum,id)=>sum+cardCentre(id),0)/family.shownChildren.length;shiftComponent(componentOf.get(groupOf.get(parent)),target-cardCentre(parent));}
- const finalSpacing=branchSpacing(options.directMode?28:verticalBranches?80:60,options.directMode?64:verticalBranches?110:90,options.directMode?46:verticalBranches?95:75),separateComponents=()=>{let changed=false;for(const row of rows.values())for(let pass=0;pass<row.length*3;pass++){const placed=[...row].sort((a,b)=>a.x-b.x);let fixed=true;for(let i=1;i<placed.length;i++){const left=placed[i-1],right=placed[i],overlap=left.x+left.width+finalSpacing(left,right)-right.x;if(overlap<=.01)continue;const leftRoot=componentOf.get(left.id),rightRoot=componentOf.get(right.id);if(leftRoot===rightRoot)continue;shiftComponent(rightRoot,overlap);fixed=false;changed=true;break;}if(fixed)break;}return changed;};
+ const finalSpacing=branchSpacing(options.directMode?28:80,options.directMode?64:110,options.directMode?46:95),separateComponents=()=>{let changed=false;for(const row of rows.values())for(let pass=0;pass<row.length*3;pass++){const placed=[...row].sort((a,b)=>a.x-b.x);let fixed=true;for(let i=1;i<placed.length;i++){const left=placed[i-1],right=placed[i],overlap=left.x+left.width+finalSpacing(left,right)-right.x;if(overlap<=.01)continue;const leftRoot=componentOf.get(left.id),rightRoot=componentOf.get(right.id);if(leftRoot===rightRoot)continue;shiftComponent(rightRoot,overlap);fixed=false;changed=true;break;}if(fixed)break;}return changed;};
  // Parent sex order is global: it also applies when another partnership keeps
  // the two parent cards in separate layout groups.
  for(let pass=0;pass<24;pass++){let changed=false;for(const family of shownFamilies){const father=family.shownParents.find(id=>data.people.get(id)?.sex==='M'),mother=family.shownParents.find(id=>data.people.get(id)?.sex==='F');if(!father||!mother||cardCentre(father)<cardCentre(mother))continue;const fatherRoot=componentOf.get(groupOf.get(father)),motherRoot=componentOf.get(groupOf.get(mother));if(fatherRoot===motherRoot)continue;shiftComponent(motherRoot,cardCentre(father)-cardCentre(mother)+1);changed=true;}if(separateComponents())changed=true;if(!changed)break;}
