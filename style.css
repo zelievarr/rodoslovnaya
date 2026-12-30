@@ -61,3 +61,24 @@
  .workspace{min-height:210px}
  .export{max-width:122px;font-size:11px}
 }
+
+/* Local family exploration. The hint is in viewport CSS pixels. */
+#person-hint{position:fixed;z-index:8;pointer-events:none;max-width:min(270px,calc(100vw - 20px));max-height:calc(100dvh - 20px);overflow:hidden;border:1px solid #cbd2c2;border-radius:7px;background:#fffef9;color:#28483e;box-shadow:0 4px 16px #28483e1c;padding:10px 13px;font:13px/1.45 Arial,sans-serif;overflow-wrap:anywhere}
+#person-hint strong{font:16px/1.3 Georgia,serif;display:block;margin-bottom:3px}
+#person-hint small{font-size:12px;color:#67745e;display:block}
+#person-hint span{display:block;color:#546551;margin-top:3px}
+#collapse-all,#family-actions .button{font-size:12px;line-height:1.35;color:var(--green);padding:7px 10px}
+#collapse-all{width:100%;grid-column:1/-1}
+#collapse-all:disabled{opacity:.52;cursor:default}
+#family-actions{margin:0 32px 12px 0;display:flex;flex-wrap:wrap;gap:6px}
+.person-badge{cursor:pointer;outline:none}
+.person-badge rect{fill:#fffef8;stroke:#879780;stroke-width:1.2}
+.person-badge text{fill:#375546;font:600 12px Arial,sans-serif}
+.person-badge:hover rect,.person-badge:focus rect{fill:#28483e;stroke:#28483e}
+.person-badge:hover text,.person-badge:focus text{fill:#fffef8}
+.overview .person-card:not(:hover):not(:focus-within) .person-badge{visibility:hidden}
+.overview .person-card:hover .card-bg{vector-effect:non-scaling-stroke;stroke-width:1.6}
+@media(max-width:640px){
+ #collapse-all{padding:4px 6px}
+}
+

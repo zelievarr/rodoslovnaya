@@ -4,7 +4,7 @@ import {generationMap,layout,unconfirmedAncestry,spouseLabel} from './genealogy.
 import {routingPlan,compactRoutingPlan,associationKey,associationLabel,bridgePaths,labelSegment,pathData} from './routing.js?v=large-tree-1';
 
 const mixZoom=(a,b,t)=>a+(b-a)*t;
-function reveal(t){
+export function reveal(t){
   t=Math.min(1,Math.max(0,t));
   return t*t*(3-2*t);
 }
@@ -89,7 +89,10 @@ function orderSlots(rows,ordered,families){
   for(const {parents:ps} of [...families].sort((a,b)=>priority(b)-priority(a))){
     if(ps.length!==2||ps[0].rank!==ps[1].rank||ps.some(n=>n.mate))continue;
     let [a,b]=ps;
-    if(a.people.sex==='F'||b.people.sex==='M')[a,b]=[b,a];
+    if(a.direct&&b.direct){
+      if(a.home>b.home)[a,b]=[b,a];
+      if(b.home-a.home>Math.max(a.w,b.w)+75)continue;
+    }else if(a.people.sex==='F'||b.people.sex==='M')[a,b]=[b,a];
     a.mate=b;b.mate=a;a.side=-1;b.side=1;
   }
   for(const n of ordered)if(n.anchor){
@@ -162,7 +165,6 @@ function scheduleCards(rows,ordered){
       else n.room=Math.min(n.room,next-n.home);
     }
   }
-  const scores=[];
   for(const n of ordered){
     if(n.direct||n.island)continue;
     const count=visits.get(n.anchor)||0;
@@ -170,20 +172,21 @@ function scheduleCards(rows,ordered){
     const density=n.w/(n.w+Math.max(0,n.room));
     const extra=Math.log1p(count)*1.1 + density*1.35 + Math.log(n.w*n.h/18400);
     n.score=Math.max((n.via.score||0)+3,n.cost+Math.min(4.5,extra));
-    scores.push(n.score);
   }
-  scores.sort((a,b)=>a-b);
-  const max=scores.at(-1)||1;
-  let index=0;
-  const percentiles=new Map();
-  for(const score of scores)if(!percentiles.has(score))percentiles.set(score,index++);
+  // Spread ties between branches. Many siblings can have the same score.
+  const extras=ordered.filter(n=>!n.direct&&!n.island).sort((a,b)=>a.score-b.score);
+  const max=extras.at(-1)?.score||1;
   for(const n of ordered){
-    if(n.direct){n.start=-1;continue;}
-    if(n.island){n.start=.925;n.fade=.065;continue;}
-    const relative=percentiles.get(n.score)/Math.max(1,index-1);
+    if(n.direct)n.start=-1;
+    else if(n.island){n.start=.925;n.fade=.065;}
+  }
+  for(const [i,n] of extras.entries()){
+    const relative=i/Math.max(1,extras.length-1);
     const depth=Math.log1p(n.score/12)/Math.log1p(max/12);
-    n.start=.17+.665*(.53*relative+.47*depth);
-    n.fade=.075;
+    // Give the busy, early generations more of the gesture range.
+    n.start=.112+.765*(.76*relative+.24*depth);
+    n.fade=.052;
+    n.reserve=Math.min(n.start-.026,.12+.065*n.w/(n.w+Math.max(0,n.room)));
   }
 }
 
@@ -191,23 +194,24 @@ function scheduleCards(rows,ordered){
 // half-widths and margins, project to a nondecreasing sequence, then put the
 // widths back. This only pushes apart blocks that would otherwise collide.
 function packRow(row){
-  const runs=[];
-  let cursor=0;
+  const runs=row.runs??=[];
+  let cursor=0,length=0;
   for(const b of row.blocks){
     b.shift=cursor+b.width/2;
     cursor+=b.width;
     const w=b.weight;
-    let total=(b.target-b.shift)*w,weight=w,start=runs.length;
+    let total=(b.target-b.shift)*w,weight=w,start=length;
     while(start>0&&runs[start-1].value>total/weight){
       const last=runs[--start];
       total+=last.total;weight+=last.weight;
     }
-    const from=start<runs.length?runs[start].from:b.index;
-    runs.length=start;
-    runs.push({from,total,weight,value:total/weight});
+    const from=start<length?runs[start].from:b.index;
+    const run=runs[start]??={};
+    run.from=from;run.total=total;run.weight=weight;run.value=total/weight;
+    length=start+1;
   }
-  for(let i=0;i<runs.length;i++){
-    const run=runs[i],end=runs[i+1]?.from??row.blocks.length;
+  for(let i=0;i<length;i++){
+    const run=runs[i],end=i+1<length?runs[i+1].from:row.blocks.length;
     for(let j=run.from;j<end;j++){
       const b=row.blocks[j];
       for(const n of b.pair)n.cx=run.value+b.shift+n.offset;
@@ -216,84 +220,89 @@ function packRow(row){
 }
 
 function packSample(rows,ordered,families,t,lead,focus){
+  // Zero-width slots have no vote in the projection. A full-size slot is
+  // reserved before the first nonzero opacity, even between sample knots.
   for(const n of ordered){
-    n.space=n.direct?1:reveal((t-n.start+lead+.145)/.145);
-    n.span=(n.w+28)*n.space;
+    const ramp=n.reserve||.14;
+    n.space=n.direct?1:reveal(1+(t-n.start+lead)/ramp);
+    n.span=(n.w+(n.direct?28:23))*n.space;
   }
   for(const row of rows){
     row.blocks.forEach((b,index)=>{
       b.index=index;
       const [a,c]=b.pair;
-      const size=a.span+(c?.span||0);
       a.offset=-(c?.span||0)/2;
       if(c)c.offset=a.span/2;
-      b.width=size+Math.max(a.space,c?.space||0)*(28*t);
-      if(a.direct&&c?.direct)b.width=Math.max(b.width,Math.abs(a.home-c.home)+a.w+28);
-      b.weight=b.first.direct?1:1e-12+Math.max(a.space,c?.space||0);
-      b.target=b.base;
+      b.width=a.span+(c?.span||0);
+      if(a.direct&&c?.direct){
+        const half=(c.home-a.home)/2;
+        a.offset=-half;c.offset=half;
+        b.width=2*half+a.w+28;
+      }
+      const n=b.first;
+      b.weight=n.direct?(n===focus?100:12):Math.max(1e-12,a.space,c?.space||0);
+      b.target=n.direct?n.home-n.offset:b.base;
     });
     packRow(row);
   }
-  // Share the displacement of a crowded row with the rest of that branch.
-  // For a direct relationship preserve its original offset, including a
-  // perfectly vertical single-parent stem. Lateral children pull towards
-  // their own family, never towards the middle of the whole chart.
-  const passes=ordered.length>900?6:13;
+  // Existing direct families vote for their own exact coordinates. Only
+  // collisions and close family ties displace them. Side branches follow their own parents /
+  // children as space opens up; never apply a translation to the whole tree.
+  const passes=ordered.length>1000?3:7;
   for(let pass=0;pass<passes;pass++){
     for(const row of rows)for(const b of row.blocks){
       const n=b.first;
-      const weight=(n.direct ? .48 : .12)*Math.max(1e-12,n.space,n.mate?.space||0);
-      b.total=weight*(n.direct?n.home-n.offset:n.anchor?.cx??n.home);
-      b.mass=weight;
-    }
-    for(const family of families){
-      const {parents:ps,children}=family;
-      if(!children.length)continue;
-      let mid=0,base=0,size=0,directSize=0;
-      for(const p of ps){
-        mid+=p.cx*p.space;size+=p.space;
-        if(p.direct){base+=p.home;directSize++;}
+      if(n.direct){
+        b.mass=b.weight/12;b.total=b.mass*(n.home-n.offset);
+        continue;
       }
+      b.mass=.22*b.weight;
+      b.total=b.mass*((n.anchor?.cx??n.home)-n.offset);
+    }
+    for(const {parents,children} of families){
+      if(!children.length)continue;
+      let mid=0,size=0;
+      for(const p of parents){mid+=p.cx*p.space;size+=p.space;}
       if(!size)continue;
       mid/=size;
-      if(directSize)base/=directSize;
       for(const c of children){
-        if(!c.space||c.rank!==ps[0].rank+1)continue;
-        const direct=c.direct&&directSize;
-        const strength=(direct?4:1)*c.space*Math.min(1,size);
-        const delta=direct?c.home-base:0;
-        c.block.total+=(mid+delta-c.offset)*strength;
-        c.block.mass+=strength;
-        for(const p of ps){
-          const w=strength*p.space/size;
-          p.block.total+=(c.cx-delta+p.cx-mid-p.offset)*w;
-          p.block.mass+=w;
+        if(!c.space||c.rank!==parents[0].rank+1)continue;
+        const w=c.space*Math.min(1,size);
+        if(c.direct&&parents.every(p=>p.direct)){
+          const home=parents.reduce((sum,p)=>sum+p.home,0)/parents.length;
+          const delta=c.home-home;
+          const strength=1.65;
+          c.block.total+=(mid+delta-c.offset)*strength;
+          c.block.mass+=strength;
+          for(const p of parents){
+            p.block.total+=(c.cx+p.cx-mid-delta-p.offset)*strength/size;
+            p.block.mass+=strength/size;
+          }
+          continue;
+        }
+        if(!c.block.first.direct){
+          c.block.total+=(mid-c.offset)*w;
+          c.block.mass+=w;
+        }
+        for(const p of parents)if(p.space&&!p.block.first.direct){
+          const weight=w*p.space/size;
+          p.block.total+=(c.cx+p.cx-mid-p.offset)*weight;
+          p.block.mass+=weight;
         }
       }
     }
     for(const row of rows){
-      for(const b of row.blocks){
-        b.target=mixZoom(b.first.cx-b.first.offset,b.total/b.mass,.65);
-        b.weight=b.mass;
-      }
+      for(const b of row.blocks)b.target=mixZoom(b.first.cx-b.first.offset,b.total/b.mass,.65);
       packRow(row);
     }
   }
-  // Keep the focus exactly beneath its direct parents when it is the
-  // only direct child. Translating its whole row preserves all slot gaps.
-  const main=focus.parentsBlock;
-  if(main){
-    const shift=main.reduce((sum,n)=>sum+n.cx-n.home,0)/main.length-(focus.cx-focus.home);
-    for(const n of rows[focus.rank].cards)n.cx+=shift;
-  }
-  const shift=focus.cx-focus.home;
-  return Float64Array.from(ordered,n=>n.cx-shift);
+  return Float64Array.from(ordered,n=>n.cx);
 }
 
 // Plan paths in the whitespace of the final order. Each long connection
 // crosses intermediate rows through fixed slots, including on the way back.
 // The slot moves with its enclosing cards and never switches sides.
-function planConnections(data,sets,rows,families,associations,hidePrivate,seed,samples){
+export function planConnections(data,sets,rows,families,associations,hidePrivate,samples){
   const uncertain=unconfirmedAncestry(data,sets.direct);
   const routes=[],groups=[],gutters=Array.from({length:rows.length+1},()=>[]);
   const group=(owner,members)=>{
@@ -316,7 +325,7 @@ function planConnections(data,sets,rows,families,associations,hidePrivate,seed,s
       const left=row.cards[k-1],right=row.cards[k];
       if(left)g.channels.add(left);
       if(right)g.channels.add(right);
-      slots.push({left,right});
+      slots.push({left,right,x});
     }
     const route={g,src,dst,from,to,step,slots,...opts};
     routes.push(route);
@@ -360,10 +369,10 @@ function planConnections(data,sets,rows,families,associations,hidePrivate,seed,s
     if(!together||!a.direct||!b.direct)port(a,'below',g,'start');
   }
   for(const {a,b,caption} of associations){
-    const g=group('association-'+groups.length,[a,b]);
+    const g=group('association-'+a.id+'|'+b.id+'|'+caption,[a,b]);
     const r=register(g,a,b,{top:true,bottom:b.rank<a.rank,color:'#9b7147',width:1.6,dash:'7 5',title:caption,caption});
     port(a,'associations',r,'start');
-    port(b,b.rank<a.rank?'below':'associations',r,'end');
+    port(b,'associations',r,'end');
   }
   for(const row of rows)for(const n of row.cards){
     for(const list of [n.below,n.above])list?.forEach(({route,end},i)=>{
@@ -406,40 +415,62 @@ function planConnections(data,sets,rows,families,associations,hidePrivate,seed,s
     return Math.max(1,lanes.length);
   });
   for(const g of groups){delete g.channels;delete g.min;delete g.max;}
-  // Reuse the normal direct/upward generation centres. Add space only when
-  // a new, taller card actually needs the gutter, never to fit hidden people.
-  for(const row of rows){
-    const direct=row.cards.find(n=>n.direct),s=direct&&seed.get(direct.id);
-    row.centre=s?s.y+s.h/2:null;
-  }
-  const first=rows.findIndex(r=>r.centre!==null);
-  for(let i=first-1;i>=0;i--)rows[i].centre=rows[i+1].centre-130-(rows[i+1].height+rows[i].height)/2;
-  for(let i=first+1;i<rows.length;i++)if(rows[i].centre===null){
-    rows[i].centre=rows[i-1].centre+130+(rows[i-1].height+rows[i].height)/2;
-  }
-  for(const [i,row] of rows.entries()){
-    if(i>0){
-      const prev=rows[i-1];
-      row.centre=Math.max(row.centre,prev.centre+(prev.height+row.height)/2+64);
+  // The channels and lane indices are stable. Only move their coordinates
+  // if a newly admitted card actually needs more vertical space.
+  const fractions=gutters.map((gutter,i)=>gutter.map(g=>g.lanes.get(i)-(heights[i]-1)/2));
+  function position(levels=rows){
+    for(const [i,row] of rows.entries()){
+      for(const n of row.cards)n.y=levels[i].centre-n.h/2;
     }
-    for(const n of row.cards)n.y=row.centre-n.h/2;
+    for(const [i,gutter] of gutters.entries()){
+      const prev=levels[i-1],next=levels[i];
+      const y=prev?prev.centre+prev.height/2:next.centre-next.height/2-110;
+      const end=next?next.centre-next.height/2:y+110;
+      const pitch=Math.min(19,(end-y-36)/heights[i]);
+      for(let j=0;j<gutter.length;j++){
+        gutter[j].lanes.set(i,(y+end)/2+fractions[i][j]*pitch);
+      }
+    }
   }
-  for(const [i,gutter] of gutters.entries()){
-    const prev=rows[i-1],next=rows[i];
-    const y=prev?prev.centre+prev.height/2:next.centre-next.height/2-110;
-    const end=next?next.centre-next.height/2:y+110;
-    const count=heights[i],pitch=Math.min(19,(end-y-36)/count);
-    for(const g of gutter)g.lanes.set(i,(y+end)/2+(g.lanes.get(i)-(count-1)/2)*pitch);
+  position();
+  // Two unrelated vertical stems can line up perfectly across the same
+  // gutter. In local layouts move the bottom endpoint just off that axis.
+  if(samples.length===2){
+    const stems=gutters.map(()=>new Map());
+    const reserve=(rank,x,owner)=>{
+      const key=Math.round(x/4);
+      stems[rank].set(key,owner);
+    };
+    for(const r of routes){
+      const x=r.mate?(r.src.goal+r.mate.goal)/2:r.src.goal+(r.start??r.g.start??0);
+      if(!r.top)reserve(r.from,x,r.g.owner);
+      if(r.bottom)reserve(r.to,r.dst.goal+(r.end||0),r.g.owner);
+    }
+    const nudge=(r,rank,node,port)=>{
+      const occupied=stems[rank],x=node.goal+(r[port]||0);
+      for(const delta of [0,14,-14,27,-27]){
+        const owner=occupied.get(Math.round((x+delta)/4));
+        if((owner&&owner!==r.g.owner)||Math.abs(x+delta-node.goal)>node.w*.46)continue;
+        r[port]=(r[port]||0)+delta;
+        reserve(rank,x+delta,r.g.owner);
+        break;
+      }
+    };
+    for(const r of routes){
+      if(r.top)nudge(r,r.from,r.src,'start');
+      if(!r.bottom)nudge(r,r.to,r.dst,'end');
+    }
   }
-  return {groups,routes};
+  return {groups,routes,position};
 }
 
-function slotCentre({left,right}){
+function slotCentre({left,right,x}){
+  if(!left&&!right)return x;
   if(!left)return right.cx-right.occupied/2-14;
   if(!right)return left.cx+left.occupied/2+14;
   return (left.cx+left.occupied/2+right.cx-right.occupied/2)/2;
 }
-function drawConnections({groups,routes},clip){
+export function drawConnections({groups,routes},clip){
   const edges=[];
   function emit(style,key,points,alpha,marker){
     if(alpha<=0)return;
@@ -451,7 +482,9 @@ function drawConnections({groups,routes},clip){
       }
       if(left||right||above||below)return;
     }
-    edges.push({key,points,alpha,marker,owner:style.g?.owner??style.owner,color:style.color,
+    const owner=style.g?.owner??style.owner;
+    const base=style.localKey??=owner+'|'+(style.src?.id??'pair')+'|'+(style.dst?.id??'')+'|'+(marker?'dot':'')+'|'+style.color+'|'+(style.caption||'')+'|'+(style.partner?'p':'c');
+    edges.push({key,keyString:key===style?base:base+'|junction',points,alpha,marker,owner,color:style.color,
       title:style.title,dash:style.dash,width:style.width||1.5,caption:style.caption});
   }
   for(const g of groups)if(g.pair){
@@ -493,7 +526,7 @@ function drawConnections({groups,routes},clip){
   return edges;
 }
 
-function zoomBounds(nodes){
+export function zoomBounds(nodes){
   let x=Infinity,y=Infinity,right=-Infinity,bottom=-Infinity;
   for(const n of nodes.values()){
     x=Math.min(x,n.x);y=Math.min(y,n.y);right=Math.max(right,n.x+n.w);bottom=Math.max(bottom,n.y+n.h);
@@ -501,10 +534,7 @@ function zoomBounds(nodes){
   return {x:x-80,y:y-150,w:right-x+160,h:bottom-y+300};
 }
 
-// Consecutive samples preserve the same ordering and half-width constraints.
-// Reserving a slot one sample before its fade guarantees the inequalities
-// also hold at EVERY interpolated scale, even at alpha just above zero.
-export function semanticLayout(data,eligible,sets,{hidePrivate=false,measureCard=()=>{},width=1000,height=800}={}){
+export function preparePedigree(data,eligible,sets,{hidePrivate=false,measureCard=()=>{},width=1000,height=800}={}){
   const backbone=layout(data,new Set([...sets.direct].filter(id=>eligible.has(id))),sets,{directMode:true,verticalBranches:true});
   const seed=backbone.nodes;
   const generations=generationMap(data,sets);
@@ -518,7 +548,7 @@ export function semanticLayout(data,eligible,sets,{hidePrivate=false,measureCard
     all.set(id,n);
     measureCard(n);
     rows[rank].cards.push(n);
-    rows[rank].height=Math.max(rows[rank].height,n.h);
+    if(direct)rows[rank].height=Math.max(rows[rank].height,n.h);
   }
   const directHeights=new Map();
   for(const s of seed.values()){
@@ -526,17 +556,79 @@ export function semanticLayout(data,eligible,sets,{hidePrivate=false,measureCard
     directHeights.set(s.rank,Math.max(directHeights.get(s.rank)||0,s.h));
   }
   const plan=seed.size>=700?compactRoutingPlan(seed,directHeights):routingPlan(data,seed,directHeights);
+  // Some pedigrees (e.g. multiple single-parent descendants) have
+  // conflicting exact alignments in the legacy layout. Resolve only the
+  // actual collisions, with the same stable seed for both experiments.
+  for(const row of rows){
+    const cards=row.cards.filter(n=>n.direct).sort((a,b)=>seed.get(a.id).x-seed.get(b.id).x);
+    if(!cards.some((n,i)=>i&&seed.get(n.id).x-seed.get(cards[i-1].id).x<cards[i-1].w+27.999))continue;
+    const blocks=cards.map((n,index)=>{
+      n.offset=0;
+      return {index,pair:[n],target:seed.get(n.id).x+n.w/2,width:n.w+28,weight:1};
+    });
+    packRow({blocks});
+    for(const n of cards)seed.get(n.id).x=n.cx-n.w/2;
+  }
+  // Only direct cards set the baseline. Hidden generations beyond either
+  // end have a provisional origin outside the bounds of the overview.
+  for(const row of rows){
+    const direct=row.cards.find(n=>n.direct);
+    const s=direct&&seed.get(direct.id);
+    row.origin=s?s.y+s.h/2:null;
+    row.baseHeight=row.height;
+  }
+  const first=rows.findIndex(r=>r.origin!==null);
+  for(let i=first-1;i>=0;i--)rows[i].origin=rows[i+1].origin-180-(rows[i+1].height||100)/2;
+  for(let i=first+1;i<rows.length;i++)if(rows[i].origin===null){
+    rows[i].origin=rows[i-1].origin+180+(rows[i-1].height||100)/2;
+  }
+  for(const row of rows)row.centre=row.origin;
   const {ordered,families,associations}=disclosureOrder(data,all,seed);
+  ordered.forEach((n,i)=>n.index=i);
+  return {all,rows,ordered,families,associations,seed,backbone,plan};
+}
+
+// Push only as far as the nearest free gutter on either side of the pin.
+// Linear interpolation of two valid solutions preserves vertical clearance.
+export function generationCentres(rows,heights,anchor){
+  const pin=anchor?.rank??rows.findIndex(r=>r.baseHeight>0);
+  const centres=rows.map(r=>r.origin);
+  if(anchor)centres[pin]=rows[pin].centre;
+  for(const dir of [-1,1])for(let i=pin+dir;i>=0&&i<rows.length;i+=dir){
+    const prev=i-dir;
+    const edge=centres[prev]+dir*((heights[prev]+heights[i])/2+64);
+    if(dir*(edge-centres[i])>0)centres[i]=edge;
+  }
+  return centres;
+}
+
+export function overviewBounds({backbone,plan},bounds,width,height){
+  const x=Math.min(backbone.bounds.x,bounds.x);
+  const w=Math.max(backbone.bounds.x+backbone.bounds.w,bounds.x+bounds.w)-x;
+  const baseBounds={x,w,y:-100,h:Math.max(plan.height+140,bounds.y+bounds.h+100)};
+  return {baseBounds,baseScale:Math.max(.002,Math.min(.5,(width-44)/w,(height-90)/baseBounds.h))};
+}
+
+// The two experiments share the direct/upward seed, never a zoom schedule.
+export function semanticLayout(data,eligible,sets,options={}){
+  const {hidePrivate=false,width=1000,height=800}=options;
+  const prepared=preparePedigree(data,eligible,sets,options);
+  const {all,rows,ordered,families,associations,seed}=prepared;
   orderSlots(rows,ordered,families);
   scheduleCards(rows,ordered);
-  const steps=48;
+  const steps=eligible.size>1000?40:72;
   const root=all.get(sets.ancestors.keys().next().value);
-  ordered.forEach((n,i)=>n.index=i);
-  const primary=families.find(f=>f.children.includes(root)&&f.children.filter(c=>c.direct).length===1&&f.parents.every(p=>p.direct&&p.rank+1===root.rank));
-  if(primary)root.parentsBlock=primary.parents;
-  const samples=Array.from({length:steps+1},(_,i)=>packSample(rows,ordered,families,i/steps,1/steps,root));
-  const connections=planConnections(data,sets,rows,families,associations,hidePrivate,seed,samples);
+  const space=[];
+  const samples=Array.from({length:steps+1},(_,i)=>{
+    const sample=packSample(rows,ordered,families,i/steps,1/steps,root);
+    if(i===0)for(const n of ordered)if(n.direct)sample[n.index]=n.home;
+    space.push(Float32Array.from(ordered,n=>n.space));
+    return sample;
+  });
+  const connections=planConnections(data,sets,rows,families,associations,hidePrivate,samples);
   const graph={all,nodes:new Map(),rows,progress:-1,edges:clip=>drawConnections(connections,clip)};
+  const heights=rows.map(r=>r.baseHeight);
+  const tall=ordered.filter(n=>!n.direct&&n.h>rows[n.rank].baseHeight);
   graph.at=t=>{
     t=Math.min(1,Math.max(0,t));
     if(t===graph.progress)return;
@@ -548,17 +640,30 @@ export function semanticLayout(data,eligible,sets,{hidePrivate=false,measureCard
       const n=ordered[i];
       n.cx=mixZoom(a[i],b[i],p-k);n.x=n.cx-n.w/2;
       n.alpha=n.direct?1:reveal((t-n.start)/n.fade);
-      n.occupied=n.alpha?n.w:n.w*reveal((t-n.start+.145)/.145);
+      n.occupied=n.alpha?n.w:n.w*mixZoom(space[k][i],space[k+1][i],p-k);
       if(n.alpha>0)graph.nodes.set(n.id,n);
+    }
+    for(let i=0;i<rows.length;i++)heights[i]=rows[i].baseHeight;
+    for(const n of tall){
+      const base=rows[n.rank].baseHeight;
+      heights[n.rank]=Math.max(heights[n.rank],base+(n.h-base)*n.occupied/n.w);
+    }
+    if(rows.some((r,i)=>r.height!==heights[i])){
+      const centres=generationCentres(rows,heights);
+      rows.forEach((r,i)=>{r.height=heights[i];r.centre=centres[i];});
+      connections.position();
     }
     graph.bounds=zoomBounds(graph.nodes);
   };
   graph.at(0);
-  const x=Math.min(backbone.bounds.x,graph.bounds.x);
-  const w=Math.max(backbone.bounds.x+backbone.bounds.w,graph.bounds.x+graph.bounds.w)-x;
-  graph.baseBounds={x,w,y:-100,h:Math.max(plan.height+140,graph.bounds.y+graph.bounds.h+100)};
-  graph.baseScale=Math.max(.002,Math.min(.5,(width-44)/graph.baseBounds.w,(height-90)/graph.baseBounds.h));
-  graph.scale=k=>graph.at(Math.log(k/graph.baseScale)/Math.log(3/graph.baseScale));
+  Object.assign(graph,overviewBounds(prepared,graph.bounds,width,height));
+  // k is the actual camera scale. z is the instantaneous gesture scale.
+  // Until names reach 17 CSS px these are identical, with no reservations.
+  // Above it, allocate most of each delta to spacing rather than glyphs.
+  const range=Math.min(6.6,Math.max(3,Math.log1p(eligible.size-seed.size)*.91));
+  graph.maxZoom=eligible.size>seed.size?Math.exp(range):1.42;
+  graph.screen=z=>z<=1?z:1+.24*(1-Math.exp(-Math.log(z)/.24))+.18*Math.log(z)/range;
+  graph.scale=z=>graph.at(z<=1?0:Math.log(z)/range);
   return graph;
 }
 
@@ -570,58 +675,148 @@ export function zoomAnchor(graph,camera,px,py){
   for(const n of graph.nodes.values()){
     if(wy>=n.y&&wy<=n.y+n.h&&wx>=n.x&&wx<=n.x+n.w){hit=n;break;}
   }
-  const x=wx-(hit?.cx||0);
-  return k=>{
-    graph.scale(k);
-    return {k,x:px-(x+(hit?.cx||0))*k,y:py-wy*k};
+  const x=wx-(hit?.cx||0),y=wy-(hit?.y||0);
+  return z=>{
+    graph.scale(z);
+    const k=graph.screen?graph.screen(z):z;
+    return {k,z,x:px-(x+(hit?.cx||0))*k,y:py-(y+(hit?.y||0))*k};
   };
 }
 
 export function zoomController(graph,getCamera,apply){
-  let input=null,frame=null;
+  let input=null,frame=null,gesture=null,motion=null;
+  const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
   function cancel(){
     if(frame!==null)cancelAnimationFrame(frame);
-    frame=null;
-    input=null;
+    frame=null;input=null;gesture=null;
+  }
+  function dispose(){
+    cancel();
+    if(motion!==null)cancelAnimationFrame(motion);
+    motion=null;
+  }
+  function animate(now){
+    motion=null;
+    const pin=gesture?.person,before=pin?.cx,top=pin?.y;
+    const busy=graph.tick(now);
+    const camera=getCamera();
+    if(pin){camera.x+=(before-pin.cx)*camera.k;camera.y+=(top-pin.y)*camera.k;}
+    if(!input)apply(camera);
+    if(busy)motion=requestAnimationFrame(animate);
+  }
+  function redraw(){
+    if(reduced())graph.finish();
+    if(graph.busy()&&motion===null)motion=requestAnimationFrame(animate);
+    if(!input)apply(getCamera());
   }
   function flush(){
-    const {k,x,y}=input;
-    input=null;
-    frame=null;
+    const {k,x,y,advance,person}=input;
+    input=null;frame=null;
+    if(advance&&person){
+      graph.expand(person.id,advance);
+      if(reduced())graph.finish();
+      if(graph.busy()&&motion===null)motion=requestAnimationFrame(animate);
+    }
     const camera=getCamera();
     apply(zoomAnchor(graph,camera,x,y)(k));
   }
   return {
-    zoom(factor,x,y){
+    zoom(factor,x,y,{shift=false,now=performance.now(),cameraOnly=false,pinch=false}={}){
+      const camera=getCamera();
       if(!input){
         // A manual gesture immediately interrupts a search transition.
-        cancel();
-        input={k:getCamera().k};
+        if(frame!==null)cancel();
+        input={k:camera.z??camera.k,advance:0};
         frame=requestAnimationFrame(flush);
+      }
+      if(graph.local){
+        // Lock even a miss. OS momentum events keep the gesture alive, but
+        // there is no timeout to wait for before drawing the current frame.
+        if(!gesture||now-gesture.last>180||cameraOnly){
+          const wx=(x-camera.x)/camera.k,wy=(y-camera.y)/camera.k;
+          let person;
+          if(!shift&&!cameraOnly)for(const n of graph.nodes.values()){
+            if(n.alpha>.25&&wx>=n.x&&wx<=n.x+n.w&&wy>=n.y&&wy<=n.y+n.h){
+              person=n;break;
+            }
+          }
+          gesture={person,x,y};
+        }
+        gesture.last=now;
+        const n=gesture.person;
+        if(n&&!shift&&!cameraOnly){
+          const threshold=16/(n.direct?17:14);
+          const extra=Math.log(input.k*factor/Math.max(threshold,input.k));
+          input.advance+=Math.max(0,extra)/.64;
+          input.person=n;
+          if(!pinch){x=gesture.x;y=gesture.y;}
+        }
       }
       // Combine only events for THIS paint. Clamp each one so reversal
       // at a limit never has to consume any overshoot.
-      input.k=Math.min(3,Math.max(.002,input.k*factor));
-      input.x=x;
-      input.y=y;
+      input.k=Math.min(graph.maxZoom??3,Math.max(.002,input.k*factor));
+      input.x=x;input.y=y;
     },
-    cancel,
+    cancel,dispose,redraw,endGesture(){gesture=null;},
     visit(n,x,y){
       cancel();
-      const camera=getCamera(),k0=camera.k,target=Math.max(1.35,k0);
+      const camera=getCamera(),k0=camera.k,target=Math.max(graph.visitScale||1,k0);
       const sx=camera.x+n.cx*k0,sy=camera.y+(n.y+n.h/2)*k0;
       const start=performance.now();
       function step(now){
         const t=Math.min(1,Math.max(0,(now-start)/650)),u=reveal(t);
         const k=t===1?target:k0*(target/k0)**u;
-        graph.scale(k);
+        const z=camera.z&&k0===target?camera.z:k;
+        graph.scale(z);
         frame=t===1?null:requestAnimationFrame(step);
-        apply({k,x:mixZoom(sx,x,u)-n.cx*k,y:mixZoom(sy,y,u)-(n.y+n.h/2)*k});
+        apply({k,z,x:mixZoom(sx,x,u)-n.cx*k,y:mixZoom(sy,y,u)-(n.y+n.h/2)*k});
       }
-      if(matchMedia('(prefers-reduced-motion: reduce)').matches)step(start+650);
+      if(reduced())step(start+650);
       else frame=requestAnimationFrame(step);
     }
   };
+}
+
+// Keep text on an uninterrupted piece of its own line. Choosing among
+// gaps avoids covering a crossing with a text background or an eraser.
+function captionGuide(edge,records,placed){
+  const need=edge.caption.length*7+14;
+  let best,score=-Infinity;
+  for(let i=1;i<edge.points.length;i++){
+    const a=edge.points[i-1],b=edge.points[i],h=a[1]===b[1];
+    const axis=h?0:1,cross=1-axis,fixed=a[cross];
+    const start=Math.min(a[axis],b[axis]),end=Math.max(a[axis],b[axis]);
+    if(end-start<need)continue;
+    const blocks=[];
+    for(const r of records){
+      for(let j=1;j<r.points.length;j++){
+        const c=r.points[j-1],d=r.points[j];
+        if(c[axis]!==d[axis])continue;
+        if(Math.max(c[cross],d[cross])<fixed-19||Math.min(c[cross],d[cross])>fixed+4)continue;
+        const x=c[axis];
+        if(x>start&&x<end)blocks.push([x-9,x+9]);
+      }
+    }
+    for(const rect of placed){
+      if(rect[cross+2]>=fixed-20&&rect[cross]<=fixed)blocks.push([rect[axis]-6,rect[axis+2]+6]);
+    }
+    blocks.sort((a,b)=>a[0]-b[0]);
+    let cursor=start;
+    for(const [left,right] of [...blocks,[end,end]]){
+      const size=Math.min(left,end)-cursor;
+      const weight=size*(h?1.6:1);
+      if(size>=need&&weight>score){
+        const mid=cursor+size/2;
+        best=h?[[cursor,fixed],[cursor+size,fixed],[mid-need/2,fixed-20,mid+need/2,fixed]]:
+          [[fixed,cursor+size],[fixed,cursor],[fixed-20,mid-need/2,fixed,mid+need/2]];
+        score=weight;
+      }
+      cursor=Math.max(cursor,right);
+      if(cursor>=end)break;
+    }
+  }
+  if(best){placed.push(best[2]);return best;}
+  return labelSegment(edge.points);
 }
 
 // Keep the SVG scene and its keyboard/pointer handlers. Only reconcile the
@@ -642,6 +837,25 @@ export function semanticScene(scene,graph,cardMarkup,esc){
   function layers(scene){
     return {lines:create('g',scene),cards:create('g',scene),edges:new Map(),people:new Map(),counter:0};
   }
+  function badge(card,n,action,caption,label,dy){
+    let el=card.querySelector('[data-family="'+action+'"]');
+    if(!caption){el?.remove();return;}
+    if(!el){
+      el=create('g',card);
+      el.setAttribute('class','person-badge');
+      el.dataset.family=action;
+      el.setAttribute('tabindex','0');el.setAttribute('role','button');
+      el.innerHTML='<rect y="-11" height="22" rx="11"/><text text-anchor="middle" y="4"/>';
+    }
+    if(el.dataset.caption===caption&&el.dataset.dy===String(dy))return;
+    el.setAttribute('aria-label',label);
+    const w=caption.length>2?36:28;
+    el.setAttribute('transform',`translate(${n.w-w/2+8} ${n.h-dy})`);
+    el.firstElementChild.setAttribute('x',-w/2);
+    el.firstElementChild.setAttribute('width',w);
+    el.lastElementChild.textContent=caption;
+    el.dataset.caption=caption;el.dataset.dy=dy;
+  }
   function update(layer,clip){
     const visible=new Set();
     for(const n of graph.nodes.values()){
@@ -650,11 +864,23 @@ export function semanticScene(scene,graph,cardMarkup,esc){
       let card=layer.people.get(n);
       if(!card){
         card=makeCard(n);
+        if(graph.local&&clip)card.querySelector(':scope > title')?.remove();
         layer.people.set(n,card);
         layer.cards.append(card);
       }
-      card.setAttribute('transform',`translate(${n.x} ${n.y})`);
-      card.setAttribute('opacity',n.alpha);
+      if(card._x!==n.x||card._y!==n.y){
+        card.setAttribute('transform',`translate(${n.x} ${n.y})`);
+        card._x=n.x;card._y=n.y;
+      }
+      if(card._alpha!==n.alpha){card.setAttribute('opacity',n.alpha);card._alpha=n.alpha;}
+      if(graph.local&&clip){
+        const count=graph.hidden(n.id).length;
+        if(card._count!==count||card._expanded!==graph.expanded(n.id)){
+          card._count=count;card._expanded=graph.expanded(n.id);
+          badge(card,n,'more',count?'+'+count:'','Раскрыть ближайшие связи, скрыто '+count,6);
+          badge(card,n,'less',card._expanded?'−':'','Свернуть окружение',count?31:6);
+        }
+      }
     }
     for(const [n,card] of layer.people)if(!visible.has(n)){
       card.remove();layer.people.delete(n);
@@ -662,9 +888,11 @@ export function semanticScene(scene,graph,cardMarkup,esc){
     const records=graph.edges(clip);
     const paths=records.length<700?bridgePaths(records,5):records.map(r=>pathData(r.points));
     visible.clear();
+    const captions=[];
     records.forEach((r,i)=>{
-      visible.add(r.key);
-      let entry=layer.edges.get(r.key);
+      const key=graph.local?r.keyString:r.key;
+      visible.add(key);
+      let entry=layer.edges.get(key);
       if(!entry){
         const el=create('g',layer.lines);
         el.setAttribute('class','relationship-line');
@@ -684,16 +912,22 @@ export function semanticScene(scene,graph,cardMarkup,esc){
           entry.label.setAttribute('dy',-6);
           entry.label.innerHTML=`<textPath href="#${id}" startOffset="50%">${esc(r.caption)}</textPath>`;
         }
-        layer.edges.set(r.key,entry);
+        layer.edges.set(key,entry);
       }
-      entry.el.setAttribute('opacity',r.alpha);
-      entry.path.setAttribute('d',paths[i]);
-      if(entry.dot){entry.dot.setAttribute('cx',r.marker[0]);entry.dot.setAttribute('cy',r.marker[1]);}
+      if(entry.alpha!==r.alpha){entry.el.setAttribute('opacity',r.alpha);entry.alpha=r.alpha;}
+      if(entry.d!==paths[i]){
+        entry.path.setAttribute('d',paths[i]);entry.d=paths[i];
+        if(entry.dot){entry.dot.setAttribute('cx',r.marker[0]);entry.dot.setAttribute('cy',r.marker[1]);}
+      }
       if(entry.guide){
-        const [a,b]=labelSegment(r.points);
+        const [a,b]=records.length>700?labelSegment(r.points):captionGuide(r,records,captions);
         const length=Math.hypot(a[0]-b[0],a[1]-b[1]);
-        entry.label.setAttribute('opacity',reveal((length-r.caption.length*7)/18));
-        entry.guide.setAttribute('d',pathData([a,b]));
+        const guide=pathData([a,b]);
+        if(entry.guidePath!==guide){
+          entry.label.setAttribute('opacity',reveal((length-r.caption.length*7)/18));
+          entry.guide.setAttribute('d',guide);
+          entry.guidePath=guide;
+        }
       }
     });
     for(const [key,entry] of layer.edges)if(!visible.has(key)){
@@ -704,8 +938,9 @@ export function semanticScene(scene,graph,cardMarkup,esc){
   const live=layers(scene);
   let region,progress;
   return {
-    draw({x,y,k},width,height){
-      graph.scale(k);
+    draw({x,y,k,z=k},width,height){
+      graph.scale(z);
+      if(graph.local)scene.classList.toggle('overview',k<.63);
       const left=-x/k,top=-y/k,right=(width-x)/k,bottom=(height-y)/k;
       if(progress===graph.progress&&region&&left>=region.x&&top>=region.y&&right<=region.right&&bottom<=region.bottom)return;
       const pad=140/k;

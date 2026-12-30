@@ -1,7 +1,8 @@
 import {savedGedcom,readView,saveView} from './storage.js?v=04a44ecce2d9';
 import {routeLocal,pathData,labelSegment,associationLabel,bridgePaths,routingPlan,compactRoutingPlan,associationKey,associationRoute,optimizeFamilyLanes} from './routing.js?v=large-tree-1';
 import {parseGedcom,dateRu,dateSortKey,lifespan,relatives,relationships,layout,privacyVisible,unconfirmedAncestry,directWithGodparents,isGodparentRelation,EVENT_LABELS,spouseLabel} from './genealogy.js?v=semantic-1';
-import {semanticLayout,semanticScene,zoomController} from './semantic.js?v=direct-zoom-1';
+import {semanticLayout,semanticScene,zoomController} from './semantic.js?v=families-1';
+import {localLayout} from './local.js?v=families-1';
 import {demo} from './demo.js?v=fe30088a95e8';
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let data,focus,sets,relations,graph,onlyDirect=false,showGodparents=false,hidePrivate=false,verticalBranches=false,opened=null,isDemo=true,filename='',camera={x:0,y:0,k:1},toastTimer,cameraAnimation=0;
@@ -12,7 +13,19 @@ function toast(message){$('toast').textContent=message;$('toast').hidden=false;c
 const privateHidden=id=>hidePrivate&&data.people.get(id)?.private&&!(semantic?.eligible||graph?.nodes)?.has(id);
 const shownName=id=>privateHidden(id)?'Личные данные скрыты':data.people.get(id)?.name||'Имя не указано';
 const shownLifespan=p=>hidePrivate?(privateHidden(p.id)?'':lifespan({...p,events:p.events.filter(e=>!e.private)})):lifespan(p);
-function load(text,name,sample=false){const parsed=parseGedcom(text);semantic?.controller.cancel();semantic=null;testMode=false;normalView=null;cameraAnimation++;data=parsed;filename=name;isDemo=sample;focus=[...data.people.values()].find(p=>/Александр/i.test(p.name)&&/Олегович/i.test(p.name)&&/Сим(?:\s|$)/i.test(p.name))?.id||(sample?'@I13@':data.people.keys().next().value);onlyDirect=false;showGodparents=false;hidePrivate=false;verticalBranches=false;opened=null;$('details').hidden=true;$('search').value='';$('search-results').hidden=true;$('filename').textContent=name;$('source-description').textContent=sample?'Вымышленные данные':`${data.people.size} людей · ${data.families.length} семей · на вашем устройстве`;recalculate();fit();if(data.warnings.length)toast(`Файл открыт. Замечаний к данным: ${data.warnings.length}. Они доступны в сведениях о человеке.`);}
+// Use a unique match for the GEDCOM submitter when available. Keep the
+// existing first-record fallback and give saved focus precedence on reload.
+function defaultPerson(data,text){
+ const name=text.match(/^0\s+@\S+@\s+SUBM\s*[\r\n]+1\s+NAME\s+([^\r\n]+)/m)?.[1];
+ if(name){
+  const key=s=>s.toLocaleLowerCase('ru').replaceAll('/','').trim().split(/\s+/).sort().join(' ');
+  const submitter=key(name);
+  const matches=[...data.people.values()].filter(p=>!p.private&&key(p.baseName)===submitter);
+  if(matches.length===1)return matches[0].id;
+ }
+ return data.people.keys().next().value;
+}
+function load(text,name,sample=false){const parsed=parseGedcom(text);semantic?.controller.dispose();semantic=null;testMode=false;normalView=null;clearHint();cameraAnimation++;data=parsed;filename=name;isDemo=sample;focus=sample?'@I13@':defaultPerson(data,text);onlyDirect=false;showGodparents=false;hidePrivate=false;verticalBranches=false;opened=null;$('details').hidden=true;$('search').value='';$('search-results').hidden=true;$('filename').textContent=name;$('source-description').textContent=sample?'Вымышленные данные':`${data.people.size} людей · ${data.families.length} семей · на вашем устройстве`;recalculate();fit();if(data.warnings.length)toast(`Файл открыт. Замечаний к данным: ${data.warnings.length}. Они доступны в сведениях о человеке.`);}
 function recalculate(){sets=relatives(data,focus);relations=relationships(data,focus,sets);render();}
 function measureCard(n){
  const p=data.people.get(n.id),hidden=privateHidden(n.id);n.privacyHidden=hidden;n.nameLines=wrap(shownName(n.id),n.w-34,`${n.direct?17:14}px Georgia`);n.variantLines=hidden?[]:p.nameVariants.flatMap(text=>wrap(text,n.w-34,`${n.direct?12:11}px Arial`));n.dateLines=wrap(shownLifespan(p),n.w-34,`${n.direct?12:11}px Arial`);n.relationLabel=hidden?'ЛИЧНАЯ ЗАПИСЬ':n.id===focus?'ВЫБРАННЫЙ ЧЕЛОВЕК':relations.labels.get(n.id);n.relationLines=wrap(n.relationLabel,n.w-28,`${n.id===focus?9:11}px Arial`);n.h=Math.max(n.h,38+n.nameLines.length*(n.direct?22:19)+(n.variantLines.length?4+n.variantLines.length*15:0)+n.dateLines.length*16+n.relationLines.length*14+14);
@@ -40,23 +53,29 @@ function viewPin(){
 }
 function pinView(pin){
  const n=pin&&graph.nodes.get(pin.id);
- if(n)camera={k:camera.k,x:pin.x-(n.x+n.w/2)*camera.k,y:pin.y-(n.y+n.h/2)*camera.k};
+ if(n)camera={...camera,x:pin.x-(n.x+n.w/2)*camera.k,y:pin.y-(n.y+n.h/2)*camera.k};
 }
 function renderSemantic(){
  const pin=viewPin();
+ const previous=testMode===2&&graph?.local&&semantic?.focus===focus?graph:null;
+ const entering=!semantic;
  const {width,height}=$('viewport').getBoundingClientRect();
  const ids=new Set(data.people.keys());
  const eligible=hidePrivate?privacyVisible(data,ids,focus):ids;
- semantic={eligible};
- graph=semanticLayout(data,eligible,sets,{hidePrivate,measureCard,width,height});
- graph.scale(camera.k);
+ semantic={eligible,focus};
+ graph=(testMode===2?localLayout:semanticLayout)(data,eligible,sets,{hidePrivate,measureCard,width,height});
+ if(previous)graph.restore(previous);
+ const z=Math.min(graph.maxZoom,camera.z??camera.k);
+ camera={...camera,k:graph.screen?graph.screen(z):z,z};
+ graph.scale(z);
  pinView(pin);
  semantic.scene=semanticScene($('scene'),graph,cardMarkup,esc);
  semantic.controller=zoomController(graph,()=>camera,next=>{camera=next;applyCamera(false);});
+ if(entering&&camera.k<graph.baseScale*.72)fit();
  updateControls();
 }
 function render(){
- semantic?.controller.cancel();
+ semantic?.controller.dispose();clearHint();
  if(testMode)return renderSemantic();
  const directView=onlyDirect&&showGodparents?directWithGodparents(data,sets.direct):null,candidates=onlyDirect?(directView?.visible||sets.direct):new Set(data.people.keys()),visible=hidePrivate?privacyVisible(data,candidates,focus):candidates;graph=layout(data,visible,sets,{verticalBranches,directMode:onlyDirect,associationAnchors:directView?.detachedAnchors});
  // Allow full names and exact dates to determine height; all cards in a generation share a centre line.
@@ -124,10 +143,13 @@ function render(){
 }
 function updateControls(){
  $('count-all').textContent=data.people.size;$('count-direct').textContent=sets.direct.size;$('visible-count').textContent=`Показано ${graph.nodes.size} из ${data.people.size}`;
- $('test-toggle').setAttribute('aria-checked',String(testMode));
+ $('test-toggle').setAttribute('aria-checked',String(testMode===1));
+ $('local-toggle').setAttribute('aria-checked',String(testMode===2));
+ $('collapse-all').hidden=testMode!==2;
+ $('scene').classList.remove('overview');
  $('direct-toggle').disabled=testMode;
  $('direct-option').classList.toggle('inactive',testMode);
- $('direct-toggle').setAttribute('aria-checked',String(onlyDirect&&!testMode));$('godparents-toggle').setAttribute('aria-checked',String(showGodparents&&!testMode));$('godparents-toggle').disabled=!onlyDirect||testMode;$('godparents-option').classList.toggle('inactive',!onlyDirect||testMode);$('privacy-toggle').setAttribute('aria-checked',String(hidePrivate));$('branches-toggle').setAttribute('aria-checked',String(testMode||verticalBranches));
+ $('direct-toggle').setAttribute('aria-checked',String(onlyDirect&&!testMode));$('godparents-toggle').setAttribute('aria-checked',String(showGodparents&&!testMode));$('godparents-toggle').disabled=!onlyDirect||testMode;$('godparents-option').classList.toggle('inactive',!onlyDirect||testMode);$('privacy-toggle').setAttribute('aria-checked',String(hidePrivate));$('branches-toggle').setAttribute('aria-checked',String(!!testMode||verticalBranches));
  $('branches-toggle').disabled=testMode;
  $('branches-toggle').closest('.filter-option').classList.toggle('inactive',testMode);
  const p=data.people.get(focus),focusName=shownName(focus),focusLife=shownLifespan(p);$('focus-person').innerHTML=`<span class="avatar">${esc(focusName[0])}</span><span><strong>${esc(focusName)}</strong><small>${esc(focusLife||(privateHidden(focus)?'Запись скрыта':'Даты не указаны'))}</small></span>`;applyCamera();
@@ -136,32 +158,45 @@ function applyCamera(save=true){
  if(semantic){
   const viewport=$('viewport');
   semantic.scene.draw(camera,viewport.clientWidth,viewport.clientHeight);
+  if(graph.local){
+   $('collapse-all').disabled=!graph.changed();
+   if(!$('details').hidden)familyActions(opened);
+   updateHint();
+  }
   if(semantic.count!==graph.nodes.size){
    semantic.count=graph.nodes.size;
    $('visible-count').textContent=`Показано ${semantic.count} из ${data.people.size}`;
-   if(!$('search-results').hidden)$('search').oninput();
+   if(!graph.local&&!$('search-results').hidden)$('search').oninput();
   }
  }
  if(save&&!semantic&&!restoring&&!isDemo)saveView({filename,focus,onlyDirect,showGodparents,hidePrivate,verticalBranches,camera});
- $('scene').setAttribute('transform',`translate(${camera.x} ${camera.y}) scale(${camera.k})`);$('zoom-value').textContent=Math.round(camera.k*100)+'%';}
+ const transform=`translate(${camera.x} ${camera.y}) scale(${camera.k})`;
+ if($('scene').getAttribute('transform')!==transform)$('scene').setAttribute('transform',transform);
+ const percent=Math.round(camera.k*100)+'%';
+ if($('zoom-value').textContent!==percent)$('zoom-value').textContent=percent;
+}
 function animateCamera(target,duration=650){const start={...camera},token=++cameraAnimation,started=performance.now(),reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;const step=now=>{if(token!==cameraAnimation)return;const t=reduced?1:Math.min(1,(now-started)/duration),ease=1-Math.pow(1-t,3);camera={x:start.x+(target.x-start.x)*ease,y:start.y+(target.y-start.y)*ease,k:start.k+(target.k-start.k)*ease};applyCamera(t===1);if(t<1)requestAnimationFrame(step);};requestAnimationFrame(step);}
 function fit(){
  cameraAnimation++;semantic?.controller.cancel();
- const r=$('viewport').getBoundingClientRect(),b=semantic?graph.baseBounds:graph.bounds;
+ const r=$('viewport').getBoundingClientRect(),b=semantic&&!graph.local?graph.baseBounds:graph.bounds;
  const k=Math.max(.002,Math.min(semantic ? graph.baseScale : 1.1,(r.width-44)/b.w,(r.height-90)/b.h));
  camera={k,x:r.width/2-(b.x+b.w/2)*k,y:(r.height-46)/2-(b.y+b.h/2)*k};
  applyCamera();
 }
-function zoom(factor,x,y){
+function zoom(factor,x,y,options={cameraOnly:true}){
  cameraAnimation++;
  if(x==null||y==null){
   const r=$('viewport').getBoundingClientRect();
   x??=r.width/2;y??=r.height/2;
  }
- if(semantic)return semantic.controller.zoom(factor,x,y);
+ if(semantic)return semantic.controller.zoom(factor,x,y,options);
  const k=Math.min(3,Math.max(.002,camera.k*factor)),ratio=k/camera.k;camera.x=x-(x-camera.x)*ratio;camera.y=y-(y-camera.y)*ratio;camera.k=k;applyCamera();}
-function center(){cameraAnimation++;semantic?.controller.cancel();const n=graph.nodes.get(focus),r=$('viewport').getBoundingClientRect();camera.k=1;if(semantic)graph.scale(camera.k);camera.x=r.width/2-(n.x+n.w/2);camera.y=r.height/2-(n.y+n.h/2);applyCamera();}
-function navigateTo(id){const n=graph.nodes.get(id);if(!n)return;const r=$('viewport').getBoundingClientRect(),k=1.35;$('search-results').hidden=true;$('search').value='';if(semantic)return semantic.controller.visit(n,r.width/2,r.height/2);animateCamera({k,x:r.width/2-(n.x+n.w/2)*k,y:r.height/2-(n.y+n.h/2)*k});}
+function center(){cameraAnimation++;semantic?.controller.cancel();const n=graph.nodes.get(focus),r=$('viewport').getBoundingClientRect();camera.k=1;if(semantic){camera.z=1;graph.scale(1);}camera.x=r.width/2-(n.x+n.w/2);camera.y=r.height/2-(n.y+n.h/2);applyCamera();}
+function navigateTo(id){
+ if(graph.local){semantic.controller.cancel();clearHint();}
+ const n=graph.local?graph.find(id):graph.nodes.get(id);
+ if(graph.local)semantic.controller.redraw();
+ if(!n)return;const r=$('viewport').getBoundingClientRect(),k=1.35;$('search-results').hidden=true;$('search').value='';if(semantic)return semantic.controller.visit(n,r.width/2,r.height/2);animateCamera({k,x:r.width/2-(n.x+n.w/2)*k,y:r.height/2-(n.y+n.h/2)*k});}
 function notesHtml(notes,label='Примечания'){return notes?.length?`<div class="record-notes"><strong>${esc(label)}</strong><div class="note">${esc(notes.join('\n\n'))}</div></div>`:'';}
 function sourcesHtml(sources,label='Источники'){
  if(!sources?.length)return '';
@@ -173,7 +208,13 @@ function sourcesHtml(sources,label='Источники'){
 }
 function eventHtml(e,label){const date=e.date?dateRu(e.date):'Дата не указана',description=[e.place,e.value].filter(Boolean).join('\n');return `<div class="event-record${e.noteworthy?' noteworthy-event':''}"><dt class="event-heading">${esc(label||EVENT_LABELS[e.tag]||e.tag)}${e.type?' · '+esc(e.type):''}</dt>${e.noteworthy?'<span class="noteworthy-badge">Заслуживает внимания</span>':''}<dd><time class="event-date">${esc(date)}</time>${description?`<div class="event-description">${esc(description)}</div>`:''}${notesHtml(e.notes,'Примечания к событию')}${sourcesHtml(e.sources,'Источники события')}</dd></div>`;}
 const eventPhase=e=>({BIRT:0,CHR:1,BAPM:1,MARR:50,_MARR:50,_CIVIL:50,_COHAB:50,_PRS:50,DIV:70,DEAT:90,BURI:100}[e.tag]??40);
-function showDetails(id){opened=id;const p=data.people.get(id);if(privateHidden(id)){$('details-content').innerHTML='<h2>Личные данные скрыты</h2><div class="relation-label">Запись отмечена тегом PRIV в GEDCOM.</div><p class="note">Отключите «Скрывать личное», чтобы увидеть сведения об этом человеке.</p>';$('details').hidden=false;$('select-person').disabled=true;$('select-person').textContent='Личная запись скрыта';return;}
+function familyActions(id){
+ const show=graph.local&&graph.nodes.has(id)&&graph.has(id);
+ $('less-family').hidden=!show||!graph.expanded(id);
+ $('more-family').hidden=!show||!graph.canExpand(id);
+ $('family-actions').hidden=$('less-family').hidden&&$('more-family').hidden;
+}
+function showDetails(id){opened=id;clearHint();familyActions(id);const p=data.people.get(id);if(privateHidden(id)){$('details-content').innerHTML='<h2>Личные данные скрыты</h2><div class="relation-label">Запись отмечена тегом PRIV в GEDCOM.</div><p class="note">Отключите «Скрывать личное», чтобы увидеть сведения об этом человеке.</p>';$('details').hidden=false;$('select-person').disabled=true;$('select-person').textContent='Личная запись скрыта';return;}
  const familyList=data.families.filter(f=>f.parents.includes(id)),visibleFamilies=familyList.filter(f=>!hidePrivate||!f.private);let sequence=0;const timeline=[...p.events.filter(e=>!hidePrivate||!e.private).map(e=>({e,label:'',sequence:sequence++})),...visibleFamilies.flatMap(f=>f.events.filter(e=>!hidePrivate||!e.private).map(e=>({e,label:`${EVENT_LABELS[e.tag]||'Событие семьи'} · ${f.parents.filter(x=>x!==id).map(shownName).join(', ')}`,sequence:sequence++})))].sort((a,b)=>dateSortKey(a.e.date)-dateSortKey(b.e.date)||eventPhase(a.e)-eventPhase(b.e)||a.sequence-b.sequence),fields=timeline.map(item=>eventHtml(item.e,item.label)).join('');
  const familyInfo=visibleFamilies.filter(f=>f.notes.length||f.sources.length).map(f=>`<h3>Семья${f.parents.some(x=>x!==id)?' · '+f.parents.filter(x=>x!==id).map(x=>esc(shownName(x))).join(', '):''}</h3>${notesHtml(f.notes,'Примечания к семье')}${sourcesHtml(f.sources,'Источники семьи')}`).join('');
  const relativeList=(label,ids)=>{const shown=[...new Set(ids)].filter(x=>!privateHidden(x)),heading=label?label[0].toLocaleUpperCase('ru')+label.slice(1):'';return shown.length?`<h3>${esc(heading)}</h3>${shown.map(x=>`<button class="relative" data-relative="${esc(x)}">${esc(shownName(x))} <span>↗</span></button>`).join('')}`:'';};
@@ -183,35 +224,88 @@ function setFocus(id){focus=id;$('details').hidden=true;$('search-results').hidd
 $('upload').onclick=()=>$('file').click();$('dismiss-error').onclick=()=>$('import-dialog').close();
 async function importFile(file){if(!file)return;const old=$('upload').textContent;$('upload').disabled=true;$('upload').textContent='Читаем файл…';await new Promise(r=>setTimeout(r,30));try{const bytes=new Uint8Array(await file.arrayBuffer());let text;const head=new TextDecoder('windows-1251').decode(bytes.slice(0,5000));if(bytes[0]===255&&bytes[1]===254)text=new TextDecoder('utf-16le').decode(bytes);else if(bytes[0]===254&&bytes[1]===255)text=new TextDecoder('utf-16be').decode(bytes);else if(/1 CHAR (ANSEL|MACINTOSH)/i.test(head))throw new Error('Этот файл использует старую кодировку. Экспортируйте GEDCOM в UTF-8 и загрузите его снова, чтобы сохранить все буквы имён.');else if(/1 CHAR (ANSI|WINDOWS-1251|CP1251)/i.test(head))text=new TextDecoder('windows-1251').decode(bytes);else{try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{text=new TextDecoder('windows-1251').decode(bytes);}}load(text,file.name);try{await savedGedcom('write',{text,name:file.name});}catch{toast('Древо открыто, но браузер не разрешил сохранить файл. После перезагрузки потребуется загрузить его снова.');return;}toast(`Открыто ${data.people.size} людей. Все записи включены в древо.${data.warnings.length?' Есть замечания к данным.':''}`);}catch(e){$('import-error').textContent=e.message;$('import-dialog').showModal();}finally{$('upload').disabled=false;$('upload').textContent=old;$('file').value='';}}
 $('file').onchange=e=>importFile(e.target.files[0]);
-$('test-toggle').onclick=()=>{
+function switchExperiment(mode){
  cameraAnimation++;
- $('search').value='';$('search-results').hidden=true;
- testMode=!testMode;
- if(testMode){
-  normalView={camera:{...camera},focus,hidePrivate,verticalBranches};
+ $('search').value='';$('search-results').hidden=true;$('details').hidden=true;clearHint();
+ const next=testMode===mode?false:mode;
+ if(next){
+  if(!testMode)normalView={camera:{...camera},focus,hidePrivate,verticalBranches};
+  // Switching experiments starts from the same readable direct scaffold.
+  const pin=viewPin();
+  camera={...camera,k:Math.min(1,camera.k)};
+  delete camera.z;
+  if(pin)pinView(pin);
+  testMode=next;
   render();
  }else{
   const pin=viewPin(),restore=normalView.focus===focus&&normalView.hidePrivate===hidePrivate&&normalView.verticalBranches===verticalBranches;
-  semantic.controller.cancel();semantic=null;
+  testMode=false;semantic.controller.dispose();semantic=null;
   if(restore)camera=normalView.camera;
+  else delete camera.z;
   render();
   if(!restore){pinView(pin);applyCamera();}
   normalView=null;
  }
-};
+}
+$('test-toggle').onclick=()=>switchExperiment(1);
+$('local-toggle').onclick=()=>switchExperiment(2);
+function familyAction(action,id){
+ if(!graph.local)return;
+ clearHint();semantic.controller.cancel();
+ if(action==='more')graph.next(id);
+ else graph.collapse(id);
+ semantic.controller.redraw();
+}
+$('collapse-all').onclick=()=>familyAction('less');
+$('more-family').onclick=()=>familyAction('more',opened);
+$('less-family').onclick=()=>familyAction('less',opened);
 $('direct-toggle').onclick=()=>{onlyDirect=!onlyDirect;$('search').value='';$('search-results').hidden=true;render();fit();};$('godparents-toggle').onclick=()=>{if(!onlyDirect)return;showGodparents=!showGodparents;$('details').hidden=true;$('search').value='';$('search-results').hidden=true;render();fit();};$('privacy-toggle').onclick=()=>{hidePrivate=!hidePrivate;$('details').hidden=true;$('search').value='';$('search-results').hidden=true;render();};$('branches-toggle').onclick=()=>{verticalBranches=!verticalBranches;render();if(!testMode)fit();};$('focus-person').onclick=()=>showDetails(focus);$('close-details').onclick=()=>$('details').hidden=true;$('select-person').onclick=()=>setFocus(opened);
 $('details-content').onclick=e=>{const button=e.target.closest('[data-relative]');if(button)showDetails(button.dataset.relative);};
-$('search').oninput=()=>{const q=$('search').value.trim().toLocaleLowerCase('ru');if(!q){$('search-results').hidden=true;return;}const tokens=q.split(/\s+/),matches=[...graph.nodes.keys()].map(id=>data.people.get(id)).filter(p=>!privateHidden(p.id)&&tokens.every(t=>p.names.join(' ').toLocaleLowerCase('ru').includes(t)||p.id.toLowerCase().includes(t)));$('search-results').innerHTML=matches.length?matches.slice(0,100).map(p=>`<button data-person="${esc(p.id)}">${esc(p.name)}<small>${esc([shownLifespan(p),relations.labels.get(p.id)].filter(Boolean).join(' · ')||p.id)}</small></button>`).join('')+(matches.length>100?'<p class="note">Уточните имя: показаны первые 100 совпадений.</p>':''):'<p style="padding:12px;font-size:13px">Среди показанных людей совпадений нет</p>';$('search-results').hidden=false;};
+$('search').oninput=()=>{const q=$('search').value.trim().toLocaleLowerCase('ru');if(!q){$('search-results').hidden=true;return;}const tokens=q.split(/\s+/),matches=[...(graph.local?graph.all:graph.nodes).keys()].map(id=>data.people.get(id)).filter(p=>!privateHidden(p.id)&&tokens.every(t=>p.names.join(' ').toLocaleLowerCase('ru').includes(t)||p.id.toLowerCase().includes(t)));$('search-results').innerHTML=matches.length?matches.slice(0,100).map(p=>`<button data-person="${esc(p.id)}">${esc(p.name)}<small>${esc([shownLifespan(p),relations.labels.get(p.id)].filter(Boolean).join(' · ')||p.id)}</small></button>`).join('')+(matches.length>100?'<p class="note">Уточните имя: показаны первые 100 совпадений.</p>':''):`<p style="padding:12px;font-size:13px">${graph.local?'Совпадений нет':'Среди показанных людей совпадений нет'}</p>`;$('search-results').hidden=false;};
 $('search-results').onclick=e=>{const p=e.target.closest('[data-person]');if(p)navigateTo(p.dataset.person);};$('search').onkeydown=e=>{if(e.key==='Escape')$('search-results').hidden=true;if(e.key==='Enter')$('search-results').querySelector('button')?.click();};
 $('zoom-in').onclick=()=>zoom(1.25);$('zoom-out').onclick=()=>zoom(.8);$('fit').onclick=fit;$('center').onclick=center;
+let hover=null;
+function clearHint(){hover=null;$('person-hint').hidden=true;}
+function updateHint(){
+ if(!hover)return;
+ const {x,y,id}=hover,n=graph.nodes.get(id),hint=$('person-hint');
+ if(!n||!graph.local||camera.k*(n.direct?17:14)>=14){hint.hidden=true;return;}
+ const count=graph.hidden(id).length;
+ if(hint.hidden||hint.dataset.id!==id||hint.dataset.count!==String(count)){
+  const life=shownLifespan(n.people);
+  hint.dataset.id=id;hint.dataset.count=count;
+  hint.innerHTML=`<strong>${esc(shownName(id))}</strong><small>${esc(life||'Даты не указаны')}</small>${esc(relations.labels.get(id))}<span>Скрытых связей · ${count}</span>`;
+  hint.hidden=false;
+  hover.w=hint.offsetWidth;hover.h=hint.offsetHeight;
+ }
+ const left=x+16+hover.w>innerWidth-8?x-16-hover.w:x+16;
+ const top=y+16+hover.h>innerHeight-8?y-16-hover.h:y+16;
+ hint.style.left=Math.max(8,Math.min(innerWidth-hover.w-8,left))+'px';
+ hint.style.top=Math.max(8,Math.min(innerHeight-hover.h-8,top))+'px';
+}
+$('viewport').addEventListener('pointermove',e=>{
+ if(!graph?.local||pointers.size||e.pointerType==='touch')return;
+ const id=e.target.closest('[data-id]')?.dataset.id;
+ if(!id)return clearHint();
+ if(hover?.id!==id)hover={id};
+ hover.x=e.clientX;hover.y=e.clientY;updateHint();
+});
+$('viewport').addEventListener('pointerleave',clearHint);
+function activateCard(target){
+ const card=target?.closest('[data-id]');
+ if(!card)return;
+ const action=target.closest('[data-family]')?.dataset.family;
+ if(graph.local&&action)familyAction(action,card.dataset.id);
+ else showDetails(card.dataset.id);
+}
 const pointers=new Map();let moved=false,lastClick=0;
-$('viewport').addEventListener('pointerdown',e=>{if(e.button!==0)return;cameraAnimation++;semantic?.controller.cancel();pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});moved=false;$('viewport').setPointerCapture(e.pointerId);});
-$('viewport').addEventListener('pointermove',e=>{if(!pointers.has(e.pointerId))return;const before=[...pointers.values()],old=pointers.get(e.pointerId),dx=e.clientX-old.x,dy=e.clientY-old.y;if(Math.abs(dx)+Math.abs(dy)>2)moved=true;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===2){const after=[...pointers.values()],dist=a=>Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y),r=$('viewport').getBoundingClientRect();const oldDist=dist(before);if(oldDist>0){if(semantic){camera.x+=dx/2;camera.y+=dy/2;}zoom(dist(after)/oldDist,(after[0].x+after[1].x)/2-r.left,(after[0].y+after[1].y)/2-r.top);}}else{camera.x+=dx;camera.y+=dy;applyCamera();}});
-$('viewport').addEventListener('pointerup',e=>{pointers.delete(e.pointerId);if(!moved){const card=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-id]');if(card){showDetails(card.dataset.id);lastClick=Date.now();}}});$('viewport').addEventListener('pointercancel',e=>pointers.delete(e.pointerId));
-$('viewport').addEventListener('wheel',e=>{e.preventDefault();const r=$('viewport').getBoundingClientRect();const dy=semantic?e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?r.height:1):e.deltaY;zoom(Math.exp(-dy*.0015),e.clientX-r.left,e.clientY-r.top);},{passive:false});
-$('viewport').addEventListener('keydown',e=>{const card=e.target.closest('[data-id]');if(card&&(e.key==='Enter'||e.key===' ')){e.preventDefault();showDetails(card.dataset.id);return;}if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();semantic?.controller.cancel();camera.x+=e.key==='ArrowLeft'?60:e.key==='ArrowRight'?-60:0;camera.y+=e.key==='ArrowUp'?60:e.key==='ArrowDown'?-60:0;applyCamera();}if(e.key==='+'||e.key==='=')zoom(1.25);if(e.key==='-')zoom(.8);if(e.key==='0')fit();});document.addEventListener('keydown',e=>{if(e.key==='Escape')$('details').hidden=true;});
+$('viewport').addEventListener('pointerdown',e=>{if(e.button!==0)return;clearHint();cameraAnimation++;semantic?.controller.cancel();pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});moved=false;$('viewport').setPointerCapture(e.pointerId);});
+$('viewport').addEventListener('pointermove',e=>{if(!pointers.has(e.pointerId))return;const before=[...pointers.values()],old=pointers.get(e.pointerId),dx=e.clientX-old.x,dy=e.clientY-old.y;if(Math.abs(dx)+Math.abs(dy)>2)moved=true;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===2){if(graph.local)moved=true;const after=[...pointers.values()],dist=a=>Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y),r=$('viewport').getBoundingClientRect();const oldDist=dist(before);if(oldDist>0){if(semantic){camera.x+=dx/2;camera.y+=dy/2;}zoom(dist(after)/oldDist,(after[0].x+after[1].x)/2-r.left,(after[0].y+after[1].y)/2-r.top,{shift:e.shiftKey,pinch:true});}}else{camera.x+=dx;camera.y+=dy;applyCamera();}});
+$('viewport').addEventListener('pointerup',e=>{pointers.delete(e.pointerId);if(graph.local)semantic.controller.endGesture();if(!moved){activateCard(document.elementFromPoint(e.clientX,e.clientY));lastClick=Date.now();}});$('viewport').addEventListener('pointercancel',e=>pointers.delete(e.pointerId));
+$('viewport').addEventListener('wheel',e=>{e.preventDefault();const r=$('viewport').getBoundingClientRect();const dy=semantic?(e.deltaY||(graph.local&&e.shiftKey?e.deltaX:0))*(e.deltaMode===1?16:e.deltaMode===2?r.height:1):e.deltaY;zoom(Math.exp(-dy*.0015),e.clientX-r.left,e.clientY-r.top,{shift:e.shiftKey});},{passive:false});
+$('viewport').addEventListener('keydown',e=>{const card=e.target.closest('[data-id]');if(card&&(e.key==='Enter'||e.key===' ')){e.preventDefault();activateCard(e.target);return;}if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();semantic?.controller.cancel();camera.x+=e.key==='ArrowLeft'?60:e.key==='ArrowRight'?-60:0;camera.y+=e.key==='ArrowUp'?60:e.key==='ArrowDown'?-60:0;applyCamera();}if(e.key==='+'||e.key==='=')zoom(1.25);if(e.key==='-')zoom(.8);if(e.key==='0')fit();});document.addEventListener('keydown',e=>{if(e.key==='Escape')$('details').hidden=true;});
 let dragDepth=0;document.addEventListener('dragenter',e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();dragDepth++;$('drop-overlay').hidden=false;}});document.addEventListener('dragleave',()=>{if(--dragDepth<=0){dragDepth=0;$('drop-overlay').hidden=true;}});document.addEventListener('dragover',e=>e.preventDefault());document.addEventListener('drop',e=>{e.preventDefault();dragDepth=0;$('drop-overlay').hidden=true;importFile(e.dataTransfer.files[0]);});
-$('export').onclick=()=>{const b=graph.bounds,svg=`<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(b.w)}" height="${Math.ceil(b.h+90)}" viewBox="${b.x} ${b.y-90} ${b.w} ${b.h+90}"><rect x="${b.x}" y="${b.y-90}" width="${b.w}" height="${b.h+90}" fill="#f4f3ec"/><text x="${b.x+40}" y="${b.y-35}" font-size="27" font-family="Georgia" fill="#28483e">Родословная · ${esc(shownName(focus))}</text><text x="${b.x+40}" y="${b.y-8}" font-size="14" font-family="Arial" fill="#718166">${testMode?'Тестовый режим':onlyDirect?'Прямая линия':'Все люди'} · ${graph.nodes.size} из ${data.people.size} · крупные карточки — прямая линия${!testMode&&onlyDirect&&showGodparents?' · восприемники показаны':''}${hidePrivate?' · личное скрыто':''}${testMode||verticalBranches?' · ветки вверх':''}</text>${semantic?semantic.scene.svg():$('scene').innerHTML}</svg>`;const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='Родословная.svg';a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);toast('Векторное древо сохранено. Его можно масштабировать без потери качества.');};
+$('export').onclick=()=>{const b=graph.bounds,svg=`<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(b.w)}" height="${Math.ceil(b.h+90)}" viewBox="${b.x} ${b.y-90} ${b.w} ${b.h+90}"><rect x="${b.x}" y="${b.y-90}" width="${b.w}" height="${b.h+90}" fill="#f4f3ec"/><text x="${b.x+40}" y="${b.y-35}" font-size="27" font-family="Georgia" fill="#28483e">Родословная · ${esc(shownName(focus))}</text><text x="${b.x+40}" y="${b.y-8}" font-size="14" font-family="Arial" fill="#718166">${testMode===2?'Тестовый режим 2':testMode?'Тестовый режим':onlyDirect?'Прямая линия':'Все люди'} · ${graph.nodes.size} из ${data.people.size} · крупные карточки — прямая линия${!testMode&&onlyDirect&&showGodparents?' · восприемники показаны':''}${hidePrivate?' · личное скрыто':''}${testMode||verticalBranches?' · ветки вверх':''}</text>${semantic?semantic.scene.svg():$('scene').innerHTML}</svg>`;const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='Родословная.svg';a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);toast('Векторное древо сохранено. Его можно масштабировать без потери качества.');};
 let previousViewport;new ResizeObserver(entries=>{const rect=entries[0].contentRect;if(previousViewport&&graph){camera.x+=(rect.width-previousViewport.width)/2;camera.y+=(rect.height-previousViewport.height)/2;applyCamera();}previousViewport={width:rect.width,height:rect.height};}).observe($('viewport'));
 try{
  const saved=new URLSearchParams(location.search).has('safe')?null:await savedGedcom(),view=readView();
