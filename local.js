@@ -1,7 +1,7 @@
 // Local exploration has no global disclosure schedule. A visit owns its
 // neighbourhood and the real path back to the backbone independently.
 import {isGodparentRelation} from './genealogy.js?v=semantic-1';
-import {preparePedigree,generationCentres,overviewBounds,planConnections,drawConnections,zoomBounds,reveal} from './semantic.js?v=families-1';
+import {preparePedigree,generationCentres,overviewBounds,planConnections,drawConnections,zoomBounds,reveal} from './semantic.js?v=folio-1';
 
 function network(all){
   const adjacent=new Map(),cache=new Map();

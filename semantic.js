@@ -484,7 +484,7 @@ export function drawConnections({groups,routes},clip){
     }
     const owner=style.g?.owner??style.owner;
     const base=style.localKey??=owner+'|'+(style.src?.id??'pair')+'|'+(style.dst?.id??'')+'|'+(marker?'dot':'')+'|'+style.color+'|'+(style.caption||'')+'|'+(style.partner?'p':'c');
-    edges.push({key,keyString:key===style?base:base+'|junction',points,alpha,marker,owner,color:style.color,
+    edges.push({endPerson:style.dst?.id,key,keyString:key===style?base:base+'|junction',points,alpha,marker,owner,color:style.color,
       title:style.title,dash:style.dash,width:style.width||1.5,caption:style.caption});
   }
   for(const g of groups)if(g.pair){
@@ -896,6 +896,7 @@ export function semanticScene(scene,graph,cardMarkup,esc){
       if(!entry){
         const el=create('g',layer.lines);
         el.setAttribute('class','relationship-line');
+        el._connection={owner:r.owner,endPerson:r.endPerson};
         el.innerHTML=`<title>${esc(r.title)}</title><path class="relationship-stroke" fill="none" stroke="${r.color}" stroke-width="${r.width}" stroke-linejoin="round" stroke-linecap="${r.dash?'round':'square'}" stroke-dasharray="${r.dash||'none'}"/>`;
         entry={el,path:el.lastElementChild};
         if(r.marker){
